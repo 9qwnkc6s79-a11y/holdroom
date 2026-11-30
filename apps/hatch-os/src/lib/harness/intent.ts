@@ -364,3 +364,29 @@ export function isAvailabilityOnly(words: string[] | string): boolean {
   const text = Array.isArray(words) ? words.join(" ") : words;
   return !text.replace(CALENDAR_FILLER, " ").replace(/[^a-z0-9]+/gi, " ").trim();
 }
+
+// "in order to" is not a purchase. "board order" / "the order" / "order #12" is.
+const ORDER_TOPIC = /\b(?:orders|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase orders?|p\.o\.s?|(?<!in\s)order(?!\s+to\b))\b/i;
+const ORDER_STANDING = /\b(?:status|updates?|where|latest|news|progress|recap|brief|any|ship(?:ped|s|ment|ping)?|deliver(?:y|ed|ies)?|placed|installed|complete[d]?|what about|how about)\b/i;
+
+/**
+ * A status/update/shipping question about an order, invoice, or shipment
+ * ("any update on the drive thru menu board order"), not a design or calendar lookup.
+ */
+export function isOrderStatusAsk(query: string, kind?: IntentKind): boolean {
+  const q = String(query || "");
+  if (kind === "draft_reply" || kind === "remember" || kind === "chat" || kind === "schedule") return false;
+  if (!ORDER_TOPIC.test(q)) return false;
+  if (kind === "status_brief") return true;
+  if (/^(?:and|so|ok|okay)\b/i.test(q.trim())) return true;
+  return ORDER_STANDING.test(q);
+}
+
+const ORDER_RECORD = /\b(?:invoices?|invoiced|purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this|an)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|(?:has\s+)?shipped\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|(?:(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order))\b|delivery\s+(?:confirmation|scheduled|notice|date)\b)/i;
+const ORDER_RECORD_NEGATION = /\b(?:no|not|without|never|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|don'?t|do not|doesn'?t|does not|haven'?t|have not|hasn'?t|has not)\b(?:\s+\w+){0,4}\s+(?:an?\s+|the\s+|any\s+|our\s+|my\s+)?(?:purchase\s+order|orders?|invoices?|shipping|shipments?)\b/gi;
+
+/** True when the text is an order, invoice, shipping, or equivalent record — not a design slide that happens to say "complete" or "placed". */
+export function hasOrderRecordText(text: string): boolean {
+  const cleaned = String(text || "").replace(ORDER_RECORD_NEGATION, " ");
+  return ORDER_RECORD.test(cleaned);
+}

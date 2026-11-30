@@ -13,7 +13,7 @@
 import type { EmailDraftCard, TurnAnchor } from "../types.ts";
 import { budgetEvidence, evidenceBudgetChars, type Evidence, type EvidenceMeta, type LaneWindow } from "./context.ts";
 import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL, type ActivityLog, type ActivitySource } from "./events.ts";
-import { analyzeIntent, isAvailabilityOnly, type Intent, type SourceKind } from "./intent.ts";
+import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
 import { buildCorpus, verifyAnswer } from "./verify.ts";
@@ -457,6 +457,44 @@ export function emptyCalendarAnswer(state: Pick<HarnessState, "intent" | "eviden
   return `Nothing is on your calendar for ${when}, so you look free.`;
 }
 
+const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
+
+function orderTopic(query: string): string {
+  const topic = query
+    .replace(/['’]/g, "")
+    .replace(/\b(?:any|update|updates|status|latest|news|word|please|whats|what|where|when|how|is|are|was|were|the|a|an|on|of|for|my|our|your|me|us|about|with|and|or|did|do|does|yet|from|there|its|it)\b/gi, " ")
+    .replace(/\b(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)\b/gi, " ")
+    .replace(/[^a-z0-9\s-]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return topic.slice(0, 80) || "that";
+}
+
+function evidenceIsOrderRecord(item: Evidence, terms: string[]): boolean {
+  const hay = `${item.title}\n${item.text}`;
+  if (!hasOrderRecordText(hay)) return false;
+  const subject = terms.filter((t) => !ORDER_TERM.test(t));
+  if (!subject.length) return true;
+  const lower = hay.toLowerCase();
+  return subject.some((t) => matchesTerm(lower, t) > 0);
+}
+
+/**
+ * Status/order/shipping ask, and nothing actually read is an order, invoice, or shipping record.
+ * Claim-check would otherwise accept a design slide: its "review is complete" shares the word
+ * "board" with the answer, and its artwork dates match "placed October 2 / installed November 13".
+ * Answer from the data instead of letting the model promote that slide into an order.
+ */
+export function missingOrderAnswer(state: HarnessState): string | undefined {
+  if (!state.intent.needsTools || !isOrderStatusAsk(state.query, state.intent.kind)) return undefined;
+  // A source that failed may still hold the order. Don't report an empty record book for an outage.
+  if (state.sourceErrors?.length) return undefined;
+  const { kept } = assessEvidence(state);
+  if (kept.some((item) => evidenceIsOrderRecord(item, state.intent.terms))) return undefined;
+  const topic = orderTopic(state.query);
+  return `I found nothing in what I searched: there is no order, invoice, or shipping record for ${topic}.`;
+}
+
 /** Do all non-model work available, then say what is needed next. */
 export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<AdvanceResult> {
   if (state.intent.kind === "remember" && state.intent.fact && !state.answer) {
@@ -654,6 +692,13 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       pushActivity(state.activity, { kind: "done", label: "Checked your calendar", status: "done" });
       return { kind: "done", text: empty };
     }
+    const missingOrder = missingOrderAnswer(state);
+    if (missingOrder) {
+      state.answer = missingOrder;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No order record", status: "done" });
+      return { kind: "done", text: missingOrder };
+    }
     state.phase = "model";
   }
 
@@ -821,6 +866,13 @@ function assessEvidence(state: HarnessState): { kept: Evidence[]; guidance: stri
   ) {
     notes.push(
       `PARTIAL MATCH NOTE: None of the kept items explicitly match every part of your ask (${terms.join(" + ")}). State only what is explicitly in the source text, never claim something is complete or "nothing left" without explicit evidence, and ask one short clarifying question if it's ambiguous.`,
+    );
+  }
+  if (isOrderStatusAsk(state.query, state.intent.kind) && !kept.some((item) => evidenceIsOrderRecord(item, terms))) {
+    notes.push(
+      state.sourceErrors?.length
+        ? "ORDER RECORD CHECK: Nothing retrieved is an order, invoice, or shipping record. Do not treat a design slide, mockup, or social post as one, and do not give placed, installed, shipped, or completed dates from it. A source failed, so say you could not check that source rather than that no order exists."
+        : "ORDER RECORD CHECK: Nothing retrieved is an order, invoice, or shipping record. Say you found nothing and that there is no order record. Do not treat a design slide, mockup, or social post as that record, and do not state placed, installed, shipped, or completed dates from it.",
     );
   }
   return { kept, guidance: notes.join("\n\n") };
@@ -1005,6 +1057,11 @@ export function claimCorpus(state: HarnessState) {
 }
 
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
+  // Runs even when claim-check is off: a related slide's dates and "complete" would otherwise stand.
+  if (!draft) {
+    const honest = missingOrderAnswer(state);
+    if (honest) return honest;
+  }
   if (!state.config.verifyClaims) return text;
   // Plain chat (haiku, math, thanks) has nothing to ground against.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
