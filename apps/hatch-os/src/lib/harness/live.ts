@@ -14,10 +14,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { approvalCardForCall } from "../approvals.ts";
 import { newChatMessage } from "../chat.ts";
 import { NORTH_DESK, migrateWorkspaceId } from "../departments.ts";
-import { compileEthics, loadEthics } from "../ethics.ts";
+import { compileEthics, loadEthics, loadEthicsChange } from "../ethics.ts";
 import { listConnectors } from "../connectors.ts";
 import { loadDoc } from "../routines/store.ts";
-import { comingDaysLine, formatNowForPrompt, todayIsoInZone, buildSettingsBlock, DEFAULT_USER_TZ } from "./user-context.ts";
+import { comingDaysLine, formatNowForPrompt, todayIsoInZone, buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, DEFAULT_USER_TZ, type SettingsInput } from "./user-context.ts";
 import { sourcesUsedInAnswer } from "./citations.ts";
 import { forStorage } from "../images.ts";
 import { agentLlmConfig, llmConfig, type LlmEndpoint } from "../llm.ts";
@@ -344,11 +344,12 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     { name: "ask", ok: true, detail: scrubVaultSecrets(`${agent.name}: ${query}`).slice(0, 400), departmentId: workspaceId },
     { actor: input.actor || "signed-in", agentId: agent.id, kind: "ask" },
   );
-  const [ethics, connectors, memory, routineDoc] = await Promise.all([
+  const [ethics, connectors, memory, routineDoc, ethicsChange] = await Promise.all([
     loadEthics(scope, agent.id),
     listConnectors(scope).catch(() => []),
     loadMemory(scope),
     loadDoc(scope).catch(() => ({ routines: [] as { name: string; schedule?: string; enabled?: boolean; trigger?: { query?: string } }[] })),
+    loadEthicsChange(scope, agent.id).catch(() => ({ changes: [] })),
   ]);
   const kinds = [...new Set(connectors.map((row) => row.kind))];
   const tz = userTimeZone();
@@ -357,6 +358,17 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     .filter((file) => file.text)
     .map((file) => `Attached file "${file.name}":\n${String(file.text).slice(0, 6000)}`)
     .join("\n\n");
+  const settingsInput: SettingsInput = {
+    model: ethics.model,
+    ethicsPreset: ethics.preset,
+    tone: ethics.tone,
+    posture: ethics.posture,
+    length: ethics.length,
+    connectors,
+    routines: routineDoc.routines,
+    lastChange: ethicsChange,
+    timeZone: tz,
+  };
   const harness = initHarness({
     query: attachedText ? `${query}\n\n${attachedText}` : query,
     history: longCtx.turns,
@@ -369,15 +381,7 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     today: formatNowForPrompt(now, tz),
     todayIso: todayIsoInZone(now, tz),
     comingDays: comingDaysLine(now, tz),
-    settingsBlock: buildSettingsBlock({
-      model: ethics.model,
-      ethicsPreset: ethics.preset,
-      tone: ethics.tone,
-      posture: ethics.posture,
-      length: ethics.length,
-      connectors,
-      routines: routineDoc.routines,
-    }),
+    settingsBlock: buildSettingsBlock(settingsInput),
     config: harnessConfigFromEnv(ethics.model, input.profile),
   });
   // Plain agent:true from the web composer is a hint, not an order: the harness decides.
@@ -396,6 +400,15 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     profile: previewProfile(input.profile) ? input.profile : undefined,
     harness,
   };
+  // "I updated your settings": answer from the saved settings, no model call, so it always recaps.
+  if (!attachedText && isSettingsUpdateStatement(query)) {
+    harness.intent = { ...harness.intent, kind: "chat", needsTools: false, sources: [] };
+    harness.plan = [];
+    harness.phase = "done";
+    const recap = settingsRecapReply(settingsInput);
+    harness.answer = recap;
+    return await finish(state, recap);
+  }
   return drive(state, startedAt);
 }
 

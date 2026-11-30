@@ -400,7 +400,21 @@ function isAnchoredItem(item: { ref?: string; title?: string; from?: string; tex
   return false;
 }
 
-function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?: string; body?: string; from?: string }, rank: number, anchor?: TurnAnchor): number {
+/** Days between two YYYY-MM-DD dates (absolute), or Infinity when either is missing. */
+function dayGap(a?: string, b?: string): number {
+  if (!a || !b) return Infinity;
+  const ms = Math.abs(Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10)));
+  return Number.isFinite(ms) ? ms / 86_400_000 : Infinity;
+}
+
+/** Newer matching mail outranks an older thread whose title happens to share a word (e.g. Robert's latest note vs. an old kickoff thread). */
+export function recencyBonus(hitDate: string | undefined, newestDate: string | undefined, termHits: number): number {
+  if (!termHits) return 0;
+  const gap = dayGap(hitDate, newestDate);
+  return gap <= 3 ? 0.12 : gap <= 10 ? 0.06 : 0;
+}
+
+function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?: string; body?: string; from?: string; date?: string }, rank: number, anchor?: TurnAnchor, newestDate?: string): number {
   const titleHay = hit.title.toLowerCase();
   const hay = `${titleHay} ${hit.from || ""} ${hit.snippet || ""} ${(hit.body || "").slice(0, 4000)}`.toLowerCase();
   const terms = intent.terms.length ? intent.terms : intent.queries.join(" ").split(/\W+/).filter(Boolean);
@@ -409,7 +423,7 @@ function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?:
   const phraseBonus = intent.phrases.filter((p) => hay.includes(p)).length * 0.15;
   const titleBonus = terms.length ? (titleHits / terms.length) * 0.25 : 0;
   const anchorBonus = (intent.followUp || intent.kind === "draft_reply") && isAnchoredItem(hit, anchor) ? 0.28 : 0;
-  return Math.min(1, (terms.length ? hits / terms.length : 0.3) * 0.6 + phraseBonus + titleBonus + anchorBonus + Math.max(0, 0.15 - rank * 0.03));
+  return Math.min(1, (terms.length ? hits / terms.length : 0.3) * 0.6 + phraseBonus + titleBonus + anchorBonus + recencyBonus(hit.date, newestDate, hits) + Math.max(0, 0.15 - rank * 0.03));
 }
 
 export interface AdvanceDeps {
@@ -521,8 +535,9 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         }
         settleActivity(state.activity, "done", res.hits.length);
         const stepReads: Extract<PlanStep, { op: "read" }>[] = [];
+        const newestDate = step.source === "mail" ? res.hits.map((h) => h.date || "").sort().pop() || undefined : undefined;
         const rankedHits = res.hits
-          .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor) }))
+          .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor, newestDate) }))
           .sort((a, b) => b.score - a.score);
         rankedHits.slice(0, 6).forEach(({ hit, score }) => {
           if (hit.body && hit.body.length > 80) {

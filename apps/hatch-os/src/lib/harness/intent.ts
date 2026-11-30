@@ -57,7 +57,7 @@ const STOP = new Set(
     "hey hi hello yo ok okay so then also again now today yesterday tomorrow tmrw tmr week month year last next this past new " +
     "current present existing ongoing active follow following followup up waiting left remaining submit submitted submission submitting register registered decide decided decision according " +
     "send sent sending say said saying draft reply respond write wrote tell told ask asked w re regarding wrt " +
-    "pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
+    "doing done one ones pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
   ).split(/\s+/),
 );
 

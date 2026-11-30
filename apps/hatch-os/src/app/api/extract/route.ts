@@ -11,8 +11,9 @@ const TEXT_EXT = /\.(txt|md|markdown|csv|json|js|jsx|ts|tsx|py|html|css|yml|yaml
 export async function POST(req: Request) {
   const auth = requireSession(req);
   if (auth.error) return auth.error;
-  const form = await req.formData();
-  const file = form.get("file");
+  // A missing or non-multipart body is a client error, not a server crash.
+  const form = await req.formData().catch(() => null);
+  const file = form?.get("file");
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Choose a file." }, { status: 400 });
   }

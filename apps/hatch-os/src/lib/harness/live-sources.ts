@@ -6,7 +6,7 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
-import { extractPdfTextLite } from "../connector-read.ts";
+import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
 import { listConnectors, refreshAccess, refreshAccessStatus, runConnectorTool } from "../connectors.ts";
 import { searchLibraryPassages } from "../library-passages.ts";
 import { retrieveFirm } from "../store.ts";
@@ -63,8 +63,25 @@ export function gmailBody(part: GmailPart | undefined): { text: string; attachme
     (p.parts || []).forEach(walk);
   };
   walk(part);
-  const text = plain.length ? plain.join("\n") : htmlToText(html.join("\n"));
-  return { text: text.trim(), attachments };
+  const plainText = plain.join("\n").trim();
+  const htmlText = html.length ? htmlToText(html.join("\n")) : "";
+  // Square-style notices put details (e.g. which store an invoice is for) only in the HTML part.
+  return { text: pickRicherBody(plainText, htmlText), attachments };
+}
+
+export { pickRicherBody };
+
+function normalizeForMatch(text: string): string {
+  return text.toLowerCase().replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/[^a-z0-9$#.]+/g, " ").trim();
+}
+
+/** Gmail's snippet sometimes holds details the body lacks; add it as a preview line when it is not already in the body. */
+export function snippetLine(snippet: string | undefined, body: string): string {
+  const snip = htmlToText(String(snippet || "")).trim();
+  if (snip.length < 20) return "";
+  const head = normalizeForMatch(snip).slice(0, 60);
+  if (!head || normalizeForMatch(body).includes(head)) return "";
+  return `Preview: ${snip}`;
 }
 
 function header(part: GmailPart | undefined, name: string) {
@@ -212,7 +229,7 @@ async function gmailRead(
     const firstErr = errors[0];
     return { ok: false, text: "", error: firstErr?.message, timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
   }
-  const threadRes = await getJsonResult<{ messages?: { internalDate?: string; payload?: GmailPart }[] }>(
+  const threadRes = await getJsonResult<{ messages?: { internalDate?: string; snippet?: string; payload?: GmailPart }[] }>(
     `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(match[2])}?format=full`,
     account.accessToken,
   );
@@ -229,10 +246,11 @@ async function gmailRead(
       `To: ${header(message.payload, "To")}`,
       `Date: ${date}`,
       body.attachments.length ? `Attachments: ${body.attachments.join(", ")}` : "",
+      snippetLine(message.snippet, body.text),
       "",
       body.text.slice(0, 6000),
     ]
-      .filter((line, i) => line || i === 4)
+      .filter((line, i) => line || i === 5)
       .join("\n");
   });
   const first = thread.messages[0];

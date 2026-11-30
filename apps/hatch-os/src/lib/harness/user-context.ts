@@ -66,8 +66,7 @@ function formatRoutine(row: SettingsRoutine): string {
   return `${row.name}${when ? ` (${when})` : ""}${row.enabled === false ? " — paused" : ""}`;
 }
 
-/** Compact, readable settings the model can confirm or describe. It cannot change them. */
-export function buildSettingsBlock(input: {
+export interface SettingsInput {
   model?: EthicsProfile["model"] | string;
   ethicsPreset?: EthicsProfile["preset"] | string;
   tone?: EthicsProfile["tone"] | string;
@@ -75,13 +74,16 @@ export function buildSettingsBlock(input: {
   length?: EthicsProfile["length"] | string;
   connectors?: SettingsConnector[];
   routines?: SettingsRoutine[];
-}): string {
-  const modelName =
-    input.model === "qwen"
-      ? "Qwen for drafting; tool turns still run on Hermes"
-      : input.model === "hermes"
-        ? "Hermes"
-        : input.model || "Hermes";
+  /** Last Model & Ethics save: when, and which fields it changed. */
+  lastChange?: { updatedAt?: string; changes: { field: string; from: string; to: string }[] };
+  timeZone?: string | null;
+}
+
+function modelLabel(model?: string) {
+  return model === "qwen" ? "Qwen for drafting; tool turns still run on Hermes" : model === "hermes" ? "Hermes" : model || "Hermes";
+}
+
+function settingsBullets(input: SettingsInput): { model: string; ethics: string; apps: string; routines: string } {
   const ethicsBits = [
     input.ethicsPreset ? `preset ${input.ethicsPreset}` : "",
     input.tone ? `voice ${input.tone}` : "",
@@ -90,14 +92,74 @@ export function buildSettingsBlock(input: {
   ].filter(Boolean);
   const apps = (input.connectors || []).map(formatConnector);
   const routines = (input.routines || []).map(formatRoutine);
+  return {
+    model: modelLabel(input.model),
+    ethics: ethicsBits.join(", "),
+    apps: apps.length ? apps.join("; ") : "none connected yet",
+    routines: routines.length ? routines.join("; ") : "none saved",
+  };
+}
+
+function formatWhen(iso: string | undefined, timeZone?: string | null): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const tz = resolveTimeZone(timeZone);
+  const text = new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+  return `${text} ${tzLabel(tz) || tz}`;
+}
+
+function describeChanges(changes: { field: string; from: string; to: string }[]): string {
+  return changes
+    .slice(0, 6)
+    .map((c) => (c.from ? `${c.field} ${c.from} → ${c.to}` : `${c.field} ${c.to}`))
+    .join("; ");
+}
+
+/** Compact, readable settings the model can confirm or describe. It cannot change them. */
+export function buildSettingsBlock(input: SettingsInput): string {
+  const b = settingsBullets(input);
+  const when = formatWhen(input.lastChange?.updatedAt, input.timeZone);
+  const changed = input.lastChange?.changes?.length ? describeChanges(input.lastChange.changes) : "";
   return [
     "The person's current Hatch settings (you can confirm or describe these; you cannot change them yourself):",
-    `- Model: ${modelName}.`,
-    ethicsBits.length
-      ? `- Model & Ethics: ${ethicsBits.join(", ")}. Firm rules from Model & Ethics are listed above.`
-      : "- Model & Ethics: see the firm rules above.",
-    apps.length ? `- Connected apps: ${apps.join("; ")}.` : "- Connected apps: none connected yet.",
-    routines.length ? `- Routines: ${routines.join("; ")}.` : "- Routines: none saved.",
+    `- Model: ${b.model}.`,
+    b.ethics ? `- Model & Ethics: ${b.ethics}. Firm rules from Model & Ethics are listed above.` : "- Model & Ethics: see the firm rules above.",
+    `- Connected apps: ${b.apps}.`,
+    `- Routines: ${b.routines}.`,
+    when ? `- Last Model & Ethics save: ${when}${changed ? `; it changed ${changed}` : ""}.` : "",
+    "If the person says they updated or changed their settings, recap what the last save changed (if listed) and what is set now. Do not just say “Got it.”",
     "To change these, the person uses Settings in Hatch: Model & Ethics for the model and guidance, Connect apps to connect or reconnect accounts, and Routines to add or edit scheduled asks. Do not say you cannot see their settings.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** "I updated your settings", "just changed the model", "I tweaked Model & Ethics". */
+export function isSettingsUpdateStatement(query: string): boolean {
+  const q = String(query || "").toLowerCase().replace(/&/g, " and ").replace(/[’']/g, "'");
+  if (q.length > 160 || (/\?\s*$/.test(q.trim()) && !/\b(did you see|can you see|do you see|see that)\b/.test(q))) return false;
+  return /\b(?:i|we|i've|i have|we've|just)\s+(?:just\s+)?(?:updated|changed|tweaked|edited|modified|adjusted|switched|saved|reset|fixed)\s+(?:your|my|the|hatch's|hatch|our|some)?\s*(?:settings?|preferences|model(?:\s+(?:and\s+)?ethics)?|ethics|voice|tone|guidance|config(?:uration)?)\b/.test(q);
+}
+
+/** Deterministic reply to "I updated your settings": what the last save changed, and what is set now. */
+export function settingsRecapReply(input: SettingsInput): string {
+  const b = settingsBullets(input);
+  const when = formatWhen(input.lastChange?.updatedAt, input.timeZone);
+  const changes = input.lastChange?.changes || [];
+  const lead = changes.length
+    ? `Thanks, I see it. Your last Model & Ethics save${when ? ` (${when})` : ""} changed: ${describeChanges(changes)}.`
+    : when
+      ? `Thanks. Model & Ethics was last saved ${when}. I don't have the earlier values for that save, so here is what is set now.`
+      : "Thanks. I don't have a record of the earlier values, so I can't say exactly what changed. Here is what is set now.";
+  return [
+    lead,
+    "",
+    `- Model: ${b.model}`,
+    b.ethics ? `- Model & Ethics: ${b.ethics}` : "- Model & Ethics: default firm rules",
+    `- Connected apps: ${b.apps}`,
+    `- Routines: ${b.routines}`,
+    "",
+    "I'll use these from now on. To change anything, go to Settings → Model & Ethics, Connect apps, or Routines.",
   ].join("\n");
 }
