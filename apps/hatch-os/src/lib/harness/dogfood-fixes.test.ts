@@ -110,3 +110,20 @@ test("follow-ups keep the text of files attached earlier in the thread", async (
   assert.equal(out[2].text, "and when is it due");
   assert.equal(msgs[0].text, "whats the total on the attached memo");
 });
+
+test("an empty calendar window is answered from data, not the model", async () => {
+  const { emptyCalendarAnswer } = await import("./engine.ts");
+  const intent = analyzeIntent("am i free friday afternoon", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  const text = emptyCalendarAnswer({ intent, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "No events in that window.", score: 0.9 }] } as never);
+  assert.equal(text, "Nothing is on your calendar for Friday, Dec 4, so you look free.");
+  assert.equal(emptyCalendarAnswer({ intent, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "1:00 PM Lunch", score: 0.9 }] } as never), undefined);
+});
+
+test("'lately' is a time filter, not a search word; article fake/real asks stay chat", () => {
+  const i = analyzeIntent("any emails from the city of celina lately", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.ok(!i.terms.includes("lately"));
+  assert.equal(i.timeFilter, "newer_than:8d");
+  const a = analyzeIntent("Someone sent me an article dated November 27, 2026. Is that fake because of the future date?", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.equal(a.kind, "chat");
+  assert.equal(a.needsTools, false);
+});

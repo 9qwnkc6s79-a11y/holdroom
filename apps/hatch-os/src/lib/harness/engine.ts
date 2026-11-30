@@ -441,6 +441,20 @@ export type AdvanceResult =
   | { kind: "remember"; fact: string }
   | { kind: "yield" };
 
+/**
+ * "am i free friday afternoon" with nothing on the calendar: answer from the data, not the model.
+ * The model tended to invent an event (e.g. a lunch) when the only evidence was "No events in that window."
+ */
+export function emptyCalendarAnswer(state: Pick<HarnessState, "intent" | "evidence">): string | undefined {
+  if (state.intent.kind !== "schedule" || !state.intent.dateRange) return undefined;
+  const real = state.evidence.filter((e) => !e.shallow && e.source !== "memory");
+  if (!real.length || !real.every((e) => e.source === "calendar" && /^No events in that window\.?$/.test(e.text.trim()))) return undefined;
+  const { from, to } = state.intent.dateRange;
+  const fmt = (iso: string) => new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`));
+  const when = from === to ? fmt(from) : `${fmt(from)} to ${fmt(to)}`;
+  return `Nothing is on your calendar for ${when}, so you look free.`;
+}
+
 /** Do all non-model work available, then say what is needed next. */
 export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<AdvanceResult> {
   if (state.intent.kind === "remember" && state.intent.fact && !state.answer) {
@@ -630,6 +644,13 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       state.phase = "done";
       pushActivity(state.activity, { kind: "done", label: "Connector error", status: "done" });
       return { kind: "done", text: msg };
+    }
+    const empty = emptyCalendarAnswer(state);
+    if (empty) {
+      state.answer = empty;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Checked your calendar", status: "done" });
+      return { kind: "done", text: empty };
     }
     state.phase = "model";
   }

@@ -57,7 +57,7 @@ const STOP = new Set(
     "hey hi hello yo ok okay so then also again now today yesterday tomorrow tmrw tmr week month year last next this past new " +
     "current present existing ongoing active follow following followup up waiting left remaining submit submitted submission submitting register registered decide decided decision according " +
     "send sent sending say said saying draft reply respond write wrote tell told ask asked w re regarding wrt " +
-    "doing done one ones pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
+    "doing done one ones lately recently pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
   ).split(/\s+/),
 );
 
@@ -227,6 +227,7 @@ export function analyzeIntent(
     casualGreeting ||
     casualQuestion ||
     aboutHatchSettings ||
+    /\b(?:article|news story|headline|post)\b[\s\S]{0,80}\b(?:fake|real|legit|true|hoax)\b/i.test(raw) ||
     /\b(haiku|poem|limerick|joke|song|story|riddle|translate|definition|define|synonym|explain (how|what|why)|what is an? |who was|capital of)\b|\d+(\.\d+)?\s*%\s*of\s*\d|^[\d\s+\-*\/x%().,=?]+$|\b(hi|hello|hey|thanks|thank you)\W*$/i.test(raw);
   if (aboutHatchSettings) kind = "chat";
   if (kind === "chat" && !general && tokens.length && (hasMail || hasFiles)) kind = "find";
