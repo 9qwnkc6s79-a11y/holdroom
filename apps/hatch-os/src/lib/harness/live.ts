@@ -23,7 +23,7 @@ import { forStorage } from "../images.ts";
 import { agentLlmConfig, llmConfig, type LlmEndpoint } from "../llm.ts";
 import { readRunpodHealth, readRunpodJob, runpodEndpointId, submitRunpodChat } from "../runpod-jobs.ts";
 import { appendThreadMessages, createThread, getThread, recordAuditEntry, resolveAgent } from "../store.ts";
-import { buildLongThreadContext } from "../thread-history.ts";
+import { buildLongThreadContext, withAttachmentText } from "../thread-history.ts";
 import { ensureThreadScoped, saveThreadScoped } from "../thread-store.ts";
 import { thinkingOffExtras } from "../think.ts";
 import type { ApprovalCard, ChatAttachment, EmailDraftCard, Source, ToolEvent, TurnAnchor } from "../types.ts";
@@ -332,7 +332,7 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
   const existing = input.threadId ? getThread(input.threadId) : null;
   const thread = existing || createThread(workspaceId, query.slice(0, 42), agent.id);
   const priorMessages = thread.messages || [];
-  const longCtx = buildLongThreadContext(priorMessages, { maxMessages: 8, maxChars: 6000 });
+  const longCtx = buildLongThreadContext(withAttachmentText(priorMessages), { maxMessages: 8, maxChars: 9000 });
   appendThreadMessages(thread.id, [
     newChatMessage("user", query, {
       attachments: Array.isArray(input.attachments) ? input.attachments.map(forStorage) : undefined,

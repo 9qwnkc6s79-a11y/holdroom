@@ -97,3 +97,16 @@ test("recent matching mail gets a recency bonus; non-matching mail does not", ()
   assert.equal(recencyBonus("2026-10-01", "2026-11-25", 2), 0);
   assert.equal(recencyBonus("2026-11-25", "2026-11-25", 0), 0);
 });
+
+test("follow-ups keep the text of files attached earlier in the thread", async () => {
+  const { withAttachmentText } = await import("../thread-history.ts");
+  const msgs = [
+    { role: "user", text: "whats the total on the attached memo", attachments: [{ name: "memo.txt", text: "Total due: $2,350\nDue date: December 9, 2026" }] },
+    { role: "assistant", text: "The total is $2,350." },
+    { role: "user", text: "and when is it due" },
+  ];
+  const out = withAttachmentText(msgs);
+  assert.match(out[0].text, /Attached file "memo\.txt"[\s\S]*December 9, 2026/);
+  assert.equal(out[2].text, "and when is it due");
+  assert.equal(msgs[0].text, "whats the total on the attached memo");
+});

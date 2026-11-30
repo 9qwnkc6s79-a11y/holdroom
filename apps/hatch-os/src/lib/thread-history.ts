@@ -131,3 +131,21 @@ export function buildLongThreadContext(
     priorAnchors: anchors.slice(1),
   };
 }
+
+/**
+ * Follow-ups ("and when is it due?") need the text of files attached earlier in the thread.
+ * Inline the stored attachment text into the last two user turns that had files.
+ */
+export function withAttachmentText<T extends { role: string; text: string; attachments?: { name: string; text?: string }[] }>(messages: T[], perFile = 3000): T[] {
+  let budget = 2;
+  const out = [...messages];
+  for (let i = out.length - 1; i >= 0 && budget > 0; i--) {
+    const m = out[i];
+    const files = (m.attachments || []).filter((f) => f.text && f.text.trim());
+    if (m.role !== "user" || !files.length) continue;
+    budget--;
+    const blocks = files.slice(0, 3).map((f) => `[Attached file "${f.name}":\n${String(f.text).slice(0, perFile)}]`);
+    out[i] = { ...m, text: `${m.text}\n\n${blocks.join("\n\n")}` };
+  }
+  return out;
+}
