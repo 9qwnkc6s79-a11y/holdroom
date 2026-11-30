@@ -13,7 +13,7 @@
 import type { EmailDraftCard, TurnAnchor } from "../types.ts";
 import { budgetEvidence, evidenceBudgetChars, type Evidence, type EvidenceMeta, type LaneWindow } from "./context.ts";
 import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL, type ActivityLog, type ActivitySource } from "./events.ts";
-import { analyzeIntent, type Intent, type SourceKind } from "./intent.ts";
+import { analyzeIntent, isAvailabilityOnly, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
 import { buildCorpus, verifyAnswer } from "./verify.ts";
@@ -447,6 +447,8 @@ export type AdvanceResult =
  */
 export function emptyCalendarAnswer(state: Pick<HarnessState, "intent" | "evidence">): string | undefined {
   if (state.intent.kind !== "schedule" || !state.intent.dateRange) return undefined;
+  // Only for pure availability asks; "lunch with sarah friday" finding nothing does not mean free.
+  if (!isAvailabilityOnly(state.intent.terms)) return undefined;
   const real = state.evidence.filter((e) => !e.shallow && e.source !== "memory");
   if (!real.length || !real.every((e) => e.source === "calendar" && /^No events in that window\.?$/.test(e.text.trim()))) return undefined;
   const { from, to } = state.intent.dateRange;

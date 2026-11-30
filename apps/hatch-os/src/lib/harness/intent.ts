@@ -283,6 +283,10 @@ export function analyzeIntent(
   const broad = [...new Set([...strong.slice(0, 3), ...strong.flatMap((t) => SYNONYMS[t] || []).slice(0, 2), ...extras.slice(0, 2), ...topic.filter((t) => WEAK.has(t)).flatMap((t) => SYNONYMS[t] || []).slice(0, 1)])];
   if (broad.length > 1) queries.push(broad.join(" OR "));
   else if (broad.length === 1) queries.push(broad[0]);
+  // A bare "sign" ("sign stuff where are we") means signage; as a verb it matches every "please sign the agreement".
+  if (terms.length && terms.every((t) => t === "sign" || t === "signs")) {
+    queries.unshift(`signage OR "monument sign" OR "sign permit" OR "sign code" OR "sign quote"`);
+  }
   const topicQuery = topic.length && topic.length < terms.length ? topic.slice(0, 4).join(" ") : broad.length > 1 ? broad.join(" OR ") : undefined;
   if (kind === "draft_reply") {
     const person = entities.find((e) => e.kind === "person" && e.email);
@@ -349,4 +353,14 @@ export function analyzeIntent(
   }
 
   return { kind, needsTools, sources, dateRange, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+}
+
+/** Words in a calendar ask that describe the time window or availability, not an event's title. */
+export const CALENDAR_FILLER =
+  /\b(?:am|i|do|we|have|anything|any|free|busy|available|availability|open|booked|slot|slots|time|morning|afternoon|evening|night|tonight|noon|lunch ?time|day|days|weekend|weekday|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}(?:st|nd|rd|th)?|on|for|the|at|in|this|next|coming|whats|what's|what|is|my|me|cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|week)\b/gi;
+
+/** True when every search word only names a time window or availability ("am i free friday afternoon"). */
+export function isAvailabilityOnly(words: string[] | string): boolean {
+  const text = Array.isArray(words) ? words.join(" ") : words;
+  return !text.replace(CALENDAR_FILLER, " ").replace(/[^a-z0-9]+/gi, " ").trim();
 }

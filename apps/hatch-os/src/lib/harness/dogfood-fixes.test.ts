@@ -127,3 +127,19 @@ test("'lately' is a time filter, not a search word; article fake/real asks stay 
   assert.equal(a.kind, "chat");
   assert.equal(a.needsTools, false);
 });
+
+test("availability asks list the whole calendar window; keyword asks still filter", async () => {
+  const { isAvailabilityOnly } = await import("./intent.ts");
+  assert.equal(isAvailabilityOnly('"free friday" "friday afternoon"'), true);
+  assert.equal(isAvailabilityOnly(["free", "friday", "afternoon"]), true);
+  assert.equal(isAvailabilityOnly("am i busy dec 4"), true);
+  assert.equal(isAvailabilityOnly("lunch sarah friday"), false);
+  const { emptyCalendarAnswer } = await import("./engine.ts");
+  const lunch = analyzeIntent("do i have lunch with sarah friday", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.equal(emptyCalendarAnswer({ intent: lunch, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "No events in that window.", score: 0.9 }] } as never), undefined);
+});
+
+test("a bare 'sign' status ask searches signage, not every 'please sign'", () => {
+  const i = analyzeIntent("sign stuff where are we", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.match(i.queries[0], /signage OR "monument sign"/);
+});

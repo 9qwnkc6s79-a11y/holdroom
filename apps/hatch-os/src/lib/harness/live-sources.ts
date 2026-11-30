@@ -7,6 +7,7 @@
  * here sends, writes, or calls any AI API.
  */
 import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
+import { isAvailabilityOnly } from "./intent.ts";
 import { listConnectors, refreshAccess, refreshAccessStatus, runConnectorTool } from "../connectors.ts";
 import { searchLibraryPassages } from "../library-passages.ts";
 import { retrieveFirm } from "../store.ts";
@@ -431,10 +432,14 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
   }
   const timeMin = range ? new Date(`${range.from}T00:00:00-06:00`).toISOString() : new Date().toISOString();
   const timeMax = range ? new Date(`${range.to}T23:59:59-06:00`).toISOString() : new Date(Date.now() + 14 * 86400000).toISOString();
-  const cleanQuery = query
-    .replace(/\b(cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|this week|next week)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  // "free friday afternoon" names a window, not an event: list the whole window instead of
+  // filtering events by those words (which hid a 1 PM interview and led to "you look free").
+  const cleanQuery = isAvailabilityOnly(query.replace(/["()]/g, " ").replace(/\bOR\b/g, " "))
+    ? ""
+    : query
+        .replace(/\b(cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|this week|next week)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 
   const perAccount = await Promise.all(
     usable.map(async (account) => {
