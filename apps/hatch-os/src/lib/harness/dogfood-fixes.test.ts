@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
-import { pickRicherBody, snippetLine, gmailBody } from "./live-sources.ts";
+import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit } from "./live-sources.ts";
+import { buildCorpus, verifyAnswer } from "./verify.ts";
 import { recencyBonus } from "./engine.ts";
 import { analyzeIntent } from "./intent.ts";
 import { diffEthics, defaultEthics } from "../ethics.ts";
@@ -142,4 +143,17 @@ test("availability asks list the whole calendar window; keyword asks still filte
 test("a bare 'sign' status ask searches signage, not every 'please sign'", () => {
   const i = analyzeIntent("sign stuff where are we", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
   assert.match(i.queries[0], /signage OR "monument sign"/);
+});
+
+test("calendar evidence carries end times so a listed 1:00–1:30 PM event survives the claim check", () => {
+  const hits = [
+    { id: "a", summary: "Ev Homeschool", start: { dateTime: "2026-12-04T09:00:00-06:00" }, end: { dateTime: "2026-12-04T12:00:00-06:00" } },
+    { id: "b", summary: "Video interview", start: { dateTime: "2026-12-04T13:00:00-06:00" }, end: { dateTime: "2026-12-04T13:30:00-06:00" } },
+    { id: "c", summary: "Holiday party", start: { dateTime: "2026-12-04T19:00:00-06:00" }, end: { dateTime: "2026-12-04T20:00:00-06:00" } },
+  ].map(formatCalendarHit);
+  assert.match(hits[1].body, /13:00–13:30 \(1:00 PM–1:30 PM\)/);
+  const answer = "Here are your events on Friday, December 4:\n\n- 9:00 AM–12:00 PM: Ev Homeschool\n- 1:00–1:30 PM: Video interview\n- 7:00–8:00 PM: Holiday party";
+  const r = verifyAnswer(answer, buildCorpus({ evidence: hits.map((h) => h.body), query: "am i free friday afternoon", todayIso: "2026-11-30" }));
+  assert.equal(r.stripped, 0, r.text);
+  assert.match(r.text, /Video interview/);
 });

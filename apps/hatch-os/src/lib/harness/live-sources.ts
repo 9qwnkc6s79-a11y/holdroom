@@ -404,19 +404,33 @@ type CalendarEventItem = {
   description?: string;
   htmlLink?: string;
   start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
   attendees?: { email?: string; displayName?: string }[];
   location?: string;
 };
 
-function formatCalendarHit(item: CalendarEventItem): Hit {
+/** "13:00" from an ISO stamp, plus "1:00 PM" so the claim check matches either way the model writes it. */
+function clock(iso: string): { h24: string; h12: string } | null {
+  const m = /T(\d{2}):(\d{2})/.exec(iso);
+  if (!m) return null;
+  const h = Number(m[1]);
+  return { h24: `${m[1]}:${m[2]}`, h12: `${h % 12 || 12}:${m[2]} ${h < 12 ? "AM" : "PM"}` };
+}
+
+export function formatCalendarHit(item: CalendarEventItem): Hit {
   const start = item.start?.dateTime || item.start?.date || "";
+  const end = item.end?.dateTime || "";
   const who = (item.attendees || []).map((a) => a.displayName || a.email).filter(Boolean).slice(0, 4).join(", ");
+  const s = clock(start);
+  const e = clock(end);
+  // Include the end time: answers like "1:00–1:30 PM" were stripped as invented because only the start was in evidence.
+  const when = s ? `${start.slice(0, 10)} ${s.h24}${e ? `–${e.h24}` : ""} (${s.h12}${e ? `–${e.h12}` : ""})` : `${start.slice(0, 10)} (all day)`;
   return {
     title: item.summary || "Untitled",
     ref: item.id,
     date: start,
     url: item.htmlLink,
-    body: `${start.replace("T", " ").slice(0, 16)} — ${item.summary || "Untitled"}${item.location ? ` @ ${item.location}` : ""}${who ? ` (with ${who})` : ""}`,
+    body: `${when} — ${item.summary || "Untitled"}${item.location ? ` @ ${item.location}` : ""}${who ? ` (with ${who})` : ""}`,
   };
 }
 
