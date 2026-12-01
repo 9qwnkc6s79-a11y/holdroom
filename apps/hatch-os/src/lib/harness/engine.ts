@@ -457,8 +457,6 @@ export function emptyCalendarAnswer(state: Pick<HarnessState, "intent" | "eviden
   return `Nothing is on your calendar for ${when}, so you look free.`;
 }
 
-const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
-
 function orderTopic(query: string): string {
   const topic = query
     .replace(/['’]/g, "")
@@ -471,12 +469,7 @@ function orderTopic(query: string): string {
 }
 
 function evidenceIsOrderRecord(item: Evidence, terms: string[]): boolean {
-  const hay = `${item.title}\n${item.text}`;
-  if (!hasOrderRecordText(hay)) return false;
-  const subject = terms.filter((t) => !ORDER_TERM.test(t));
-  if (!subject.length) return true;
-  const lower = hay.toLowerCase();
-  return subject.some((t) => matchesTerm(lower, t) > 0);
+  return hasOrderRecordText(`${item.title}\n${item.text}`, terms);
 }
 
 /**
@@ -493,6 +486,56 @@ export function missingOrderAnswer(state: HarnessState): string | undefined {
   if (kept.some((item) => evidenceIsOrderRecord(item, state.intent.terms))) return undefined;
   const topic = orderTopic(state.query);
   return `I found nothing in what I searched: there is no order, invoice, or shipping record for ${topic}.`;
+}
+
+function isAvailabilityAsk(state: Pick<HarnessState, "intent" | "query">): boolean {
+  return state.intent.kind === "schedule" && (isAvailabilityOnly(state.intent.terms) || isAvailabilityOnly(state.query));
+}
+
+function claimsFree(text: string): boolean {
+  return /\b(?:free|no scheduled(?: events)?|nothing scheduled|no events)\b/i.test(text);
+}
+
+/** Availability asks are answered from the calendar read. Never say "free" when that read is missing or lists events. */
+export function calendarHonesty(state: HarnessState, modelText?: string): string | undefined {
+  if (!isAvailabilityAsk(state)) return undefined;
+  const cal = state.evidence.filter((e) => e.source === "calendar");
+  const lines = cal
+    .flatMap((e) => e.text.split("\n"))
+    .map((line) => line.trim())
+    .filter((line) => line && !/^No events in that window\.?$/.test(line));
+  if (lines.length) {
+    const mentioned = (line: string) => {
+      if (!modelText) return false;
+      const title = (line.split("—").pop() || line).trim().toLowerCase();
+      return title.length > 2 && modelText.toLowerCase().includes(title.slice(0, Math.min(24, title.length)));
+    };
+    if (modelText && !claimsFree(modelText) && lines.every(mentioned)) return undefined;
+    return `Here is what is on your calendar:\n\n${lines.map((line) => `- ${line}`).join("\n")}`;
+  }
+  const calendarFailed = state.sourceErrors?.some((e) => e.source === "calendar");
+  const calendarSearched = state.searched.some((s) => s.startsWith("calendar"));
+  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim()));
+  if (!modelText) {
+    if (calendarFailed || (calendarSearched && !cal.length)) return "I couldn't read your calendar, so I can't say whether you're free.";
+    return undefined;
+  }
+  if (claimsFree(modelText) && !emptyRead) return "I couldn't read your calendar, so I can't say whether you're free.";
+  return undefined;
+}
+
+/** "Did anyone email about X?" with only a Drive file is not an email. */
+export function noEmailAnswer(state: HarnessState): string | undefined {
+  if (state.intent.kind === "draft_reply" || state.intent.kind === "chat" || state.intent.kind === "schedule") return undefined;
+  const q = state.query;
+  if (!/\b(?:e-?mails?|emailed|inbox|gmail)\b/i.test(q)) return undefined;
+  if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
+  if (state.evidence.some((e) => e.source === "mail" && `${e.title} ${e.text}`.trim())) return undefined;
+  const looked = state.searched.some((s) => s.startsWith("mail")) || state.intent.sources.includes("mail");
+  if (!looked) return undefined;
+  const file = state.evidence.find((e) => (e.source === "files" || e.source === "library") && e.title);
+  if (file) return `I found no email about that. I did find a file, "${file.title}", which is not an email.`;
+  return "I found no email about that.";
 }
 
 /** Do all non-model work available, then say what is needed next. */
@@ -564,13 +607,27 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
           recordSourceError(step.source, { message: res.note, needsReconnect: /reconnect/i.test(res.note) });
         }
         if (!res.hits.length) {
-          settleActivity(state.activity, "failed", 0);
-          if (res.ok) {
-            const cap = step.source === "library" ? (state.intent.sources.length === 1 ? 2 : 1) : state.config.maxSearchTries;
-            if (step.tried + 1 < Math.min(step.queries.length, cap)) {
-              followSearches.push({ ...step, tried: step.tried + 1 });
-            }
+          const cap = step.source === "library" ? (state.intent.sources.length === 1 ? 2 : 1) : state.config.maxSearchTries;
+          const more = res.ok && step.tried + 1 < Math.min(step.queries.length, cap);
+          if (more) {
+            settleActivity(state.activity, "failed", 0);
+            followSearches.push({ ...step, tried: step.tried + 1 });
+            continue;
           }
+          // A successful empty calendar read is data. Leaving it blank let the model say "you're free".
+          if (step.source === "calendar" && res.ok) {
+            const range = state.intent.dateRange;
+            addEvidence(state, {
+              id: "calendar",
+              source: "calendar",
+              title: range ? `Events on ${range.from}` : "Upcoming events",
+              text: "No events in that window.",
+              score: 0.9,
+            });
+            settleActivity(state.activity, "done", 0);
+            continue;
+          }
+          settleActivity(state.activity, "failed", 0);
           continue;
         }
         if (step.source === "calendar") {
@@ -685,6 +742,13 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       pushActivity(state.activity, { kind: "done", label: "Connector error", status: "done" });
       return { kind: "done", text: msg };
     }
+    const listed = calendarHonesty(state);
+    if (listed) {
+      state.answer = listed;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Checked your calendar", status: "done" });
+      return { kind: "done", text: listed };
+    }
     const empty = emptyCalendarAnswer(state);
     if (empty) {
       state.answer = empty;
@@ -698,6 +762,13 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       state.phase = "done";
       pushActivity(state.activity, { kind: "done", label: "No order record", status: "done" });
       return { kind: "done", text: missingOrder };
+    }
+    const noMail = noEmailAnswer(state);
+    if (noMail) {
+      state.answer = noMail;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No matching email", status: "done" });
+      return { kind: "done", text: noMail };
     }
     state.phase = "model";
   }
@@ -749,7 +820,10 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   }
 
   const lastTurn = state.modelTurns >= state.config.maxModelTurns - 1;
-  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn) };
+  // A status brief that already read its threads should write once. Extra Hermes tool rounds
+  // are what pushed sign briefs past the client's wait with no reply.
+  const briefReady = state.intent.kind === "status_brief" && state.evidence.some((e) => !e.shallow && e.source !== "memory" && e.text.length > 80);
+  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady) };
 }
 
 /** Log a tool result for the next prompt (text protocol) and pair it with its structured call (native protocol). */
@@ -939,6 +1013,21 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
   };
 }
 
+const PLACEHOLDER_EMAIL = /@(?:example\.(?:com|org|net)|example\.email|email\.com|test\.com|mailinator\.com|domain\.com|yourdomain\.com|fake\.com)$/i;
+
+function emailsIn(text: string): string[] {
+  return [...String(text || "").matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map((m) => m[0]);
+}
+
+/** Prefer the address on the thread. robert@example.com is never a real recipient. */
+function resolveDraftAddress(rawTo: string, candidates: string[]): string {
+  const real = candidates.filter((addr, i, all) => addr.includes("@") && !PLACEHOLDER_EMAIL.test(addr) && all.findIndex((x) => x.toLowerCase() === addr.toLowerCase()) === i);
+  if (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo)) return rawTo;
+  const local = (rawTo.split("@")[0] || rawTo).toLowerCase().replace(/[^a-z]/g, "");
+  const named = local ? real.find((addr) => addr.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local)) : undefined;
+  return named || real[0] || "";
+}
+
 function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>): EmailDraftCard {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
   const rawTo = str(args.to);
@@ -953,14 +1042,20 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
     mailEvidence.find((e) => rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
     mailEvidence.find((e) => state.anchor?.refs?.includes(e.ref || "")) ||
     mailEvidence[0];
-  const resolvedTo = rawTo.includes("@") ? rawTo : matched?.meta?.replyToEmail || state.anchor?.emails?.[0] || rawTo;
+  const candidates = [
+    matched?.meta?.replyToEmail || "",
+    ...(state.anchor?.emails || []),
+    ...state.evidence.flatMap((item) => emailsIn(`${item.title}\n${item.text}`)),
+  ];
+  const resolvedTo = resolveDraftAddress(rawTo, candidates) || (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo) ? rawTo : "");
+  const body = rawBody && resolvedTo ? rawBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : rawBody;
   const fallbackSub = matched?.meta?.subject || matched?.title || state.anchor?.subjects?.[0] || "";
   const resolvedSubject = rawSubject || (fallbackSub ? (/^re:/i.test(fallbackSub) ? fallbackSub : `Re: ${fallbackSub}`) : "");
   return {
     id: `draft-${Date.now().toString(36)}`,
     to: resolvedTo,
     subject: resolvedSubject,
-    body: rawBody ? verifyFinal(state, rawBody, true) : rawBody,
+    body: body ? verifyFinal(state, body, true) : body,
     threadRef: matched?.meta?.threadRef || matched?.ref || (rawRef || undefined),
     gmailThreadId: matched?.meta?.gmailThreadId,
     accountEmail: matched?.meta?.accountEmail,
@@ -1009,7 +1104,7 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
     pushActivity(state.activity, { kind: "waiting_approval", label: "Waiting for your approval", status: "active" });
     return;
   }
-  if (safe.length && purpose !== "synthesis" && state.modelTurns < state.config.maxModelTurns) {
+  if (safe.length && purpose !== "synthesis" && purpose !== "answer" && state.modelTurns < state.config.maxModelTurns) {
     state.pendingCalls = safe.slice(0, 3);
     state.toolTurns = [...(state.toolTurns || []), {
       calls: state.pendingCalls.map((call, i) => ({ id: `call_${state.modelTurns}_${i}`, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments || {}) } })),
@@ -1045,10 +1140,10 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
 export function claimCorpus(state: HarnessState) {
   const { kept } = assessEvidence(state);
   const items = kept.length ? kept : state.evidence;
-  const { text } = budgetEvidence(items, 2_000_000);
   return buildCorpus({
-    evidence: [text, ...items.map((e) => `${e.title}\n${e.date || ""}\n${e.text}`)],
+    evidence: items.map((e) => `${e.title}\n${e.date || ""}\n${e.text}`),
     query: state.query,
+    terms: state.intent.terms,
     // Earlier assistant turns were verified when they were written, so restating them is fine.
     extra: [...state.history.map((t) => t.text), state.memoryBlock || "", state.earlierSummary || "", ...state.searched, ...state.intent.queries],
     today: state.today,
@@ -1056,13 +1151,31 @@ export function claimCorpus(state: HarnessState) {
   });
 }
 
+function moneyFigures(text: string): string[] {
+  return [...String(text || "").matchAll(/\$\s?\d[\d,]*(?:\.\d{2})?/g)].map((m) => m[0].replace(/\s+/g, ""));
+}
+
+/** Invoice asks keep the dollar amounts that were actually read, even if the model skipped them. */
+function ensureInvoiceAmounts(state: HarnessState, text: string): string {
+  if (!/\b(?:invoices?|owe|how much|total|tacos?)\b/i.test(state.query)) return text;
+  const present = new Set(moneyFigures(text).map((n) => n.replace(/[$,]/g, "")));
+  const fromEvidence = [...new Set(state.evidence.flatMap((item) => moneyFigures(`${item.title}\n${item.text}`)))];
+  const missing = fromEvidence.filter((amount) => !present.has(amount.replace(/[$,]/g, ""))).slice(0, 6);
+  if (!missing.length) return text;
+  return `${text}\n\nAmounts in what I read: ${missing.join(", ")}.`;
+}
+
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
-  // Runs even when claim-check is off: a related slide's dates and "complete" would otherwise stand.
+  // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {
     const honest = missingOrderAnswer(state);
     if (honest) return honest;
+    const mail = noEmailAnswer(state);
+    if (mail) return mail;
+    const cal = calendarHonesty(state, text);
+    if (cal) return cal;
   }
-  if (!state.config.verifyClaims) return text;
+  if (!state.config.verifyClaims) return draft ? text : ensureInvoiceAmounts(state, text);
   // Plain chat (haiku, math, thanks) has nothing to ground against.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
   const result = verifyAnswer(text, claimCorpus(state), { draft });
@@ -1074,7 +1187,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     flagged: (prev?.flagged || 0) + result.flagged,
     kinds: [...new Set([...(prev?.kinds || []), ...result.unsupported.map((c) => c.kind)])],
   };
-  return result.text;
+  return draft ? result.text : ensureInvoiceAmounts(state, result.text);
 }
 
 export function finishRemember(state: HarnessState, fact: string) {

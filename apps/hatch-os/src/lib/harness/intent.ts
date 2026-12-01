@@ -382,11 +382,41 @@ export function isOrderStatusAsk(query: string, kind?: IntentKind): boolean {
   return ORDER_STANDING.test(q);
 }
 
-const ORDER_RECORD = /\b(?:invoices?|invoiced|purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this|an)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|(?:has\s+)?shipped\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|(?:(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order))\b|delivery\s+(?:confirmation|scheduled|notice|date)\b)/i;
+// Strong: this sentence is itself an order/invoice/shipping record.
+const STRONG_RECORD = /\b(?:purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|invoice\s*#\s*[A-Z0-9-]+)/i;
+// Weak: the word appears in reviews ("catering invoices", "coffee orders were up") and must sit in the same sentence as the subject.
+const WEAK_RECORD = /\b(?:invoices?|invoiced|(?:has\s+)?shipped|(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order)|delivery\s+(?:confirmation|scheduled|notice|date))\b/i;
 const ORDER_RECORD_NEGATION = /\b(?:no|not|without|never|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|don'?t|do not|doesn'?t|does not|haven'?t|have not|hasn'?t|has not)\b(?:\s+\w+){0,4}\s+(?:an?\s+|the\s+|any\s+|our\s+|my\s+)?(?:purchase\s+order|orders?|invoices?|shipping|shipments?)\b/gi;
 
-/** True when the text is an order, invoice, shipping, or equivalent record — not a design slide that happens to say "complete" or "placed". */
-export function hasOrderRecordText(text: string): boolean {
-  const cleaned = String(text || "").replace(ORDER_RECORD_NEGATION, " ");
-  return ORDER_RECORD.test(cleaned);
+const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
+
+function subjectHit(hay: string, subject: string[]): boolean {
+  if (!subject.length) return true;
+  const lower = hay.toLowerCase();
+  return subject.some((term) => new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lower));
+}
+
+/**
+ * True when this text is an order, invoice, or shipping record for the subject.
+ * A Month in Review can mention the menu board in one sentence and "catering invoices"
+ * in another; those do not combine into an order record. A strong marker may use the
+ * document title ("Menu board order confirmation" + "Your order #MB-204 is complete").
+ */
+export function hasOrderRecordText(text: string, subjectTerms: string[] = []): boolean {
+  const raw = String(text || "");
+  const nl = raw.indexOf("\n");
+  const title = nl >= 0 ? raw.slice(0, nl) : "";
+  const body = nl >= 0 ? raw.slice(nl + 1) : raw;
+  const subject = subjectTerms.map((t) => t.toLowerCase()).filter((t) => t.length > 2 && !ORDER_TERM.test(t));
+  const titleHas = subjectHit(title, subject);
+  const sentences = `${title}\n${body}`.split(/(?<=[.!?\n])\s+/);
+  for (const sentence of sentences) {
+    ORDER_RECORD_NEGATION.lastIndex = 0;
+    const cleaned = sentence.replace(ORDER_RECORD_NEGATION, " ");
+    const strong = STRONG_RECORD.test(cleaned);
+    const weak = WEAK_RECORD.test(cleaned);
+    if (!strong && !weak) continue;
+    if (!subject.length || subjectHit(sentence, subject) || (strong && titleHas)) return true;
+  }
+  return false;
 }

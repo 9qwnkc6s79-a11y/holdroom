@@ -111,7 +111,7 @@ export interface Corpus {
   hasOrderRecord: boolean;
 }
 
-export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string }): Corpus {
+export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string; terms?: string[] }): Corpus {
   const all = [...parts.evidence, parts.query, ...(parts.extra || []), parts.today || "", parts.todayIso || ""].join("\n");
   const numbers = new Set<number>();
   for (const m of all.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\d+(?:\.\d+)?/g)) {
@@ -141,8 +141,9 @@ export function buildCorpus(parts: { evidence: string[]; query: string; extra?: 
     times: timeKeys(all),
     query: parts.query.toLowerCase(),
     todayIso: parts.todayIso,
-    // The question itself ("...menu board order") is not a record. Only what was read counts.
-    hasOrderRecord: hasOrderRecordText(parts.evidence.join("\n")),
+    // Per document, and only a sentence that is itself a record for this subject.
+    // Joining every file into one blob let "catering invoices" license a menu-board date.
+    hasOrderRecord: parts.evidence.some((block) => hasOrderRecordText(block, parts.terms || [])),
   };
 }
 

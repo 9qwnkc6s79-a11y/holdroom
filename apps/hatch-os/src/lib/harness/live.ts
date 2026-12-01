@@ -438,7 +438,8 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
       return drive(state, startedAt);
     }
     const overflow = /maximum context length|reduce the length of the input|context_length_exceeded/i.test(`${job.error || ""} ${job.outputError || ""}`);
-    if (overflow && (state.harness.contextRetries || 0) < 2) {
+    const overflowCap = state.harness.intent.kind === "status_brief" ? 1 : 2;
+    if (overflow && (state.harness.contextRetries || 0) < overflowCap) {
       // Too much evidence for this model's window: shrink the budget and ask again instead of failing the turn.
       state.harness.contextRetries = (state.harness.contextRetries || 0) + 1;
       const win = state.harness.config.windows[jobLane];
