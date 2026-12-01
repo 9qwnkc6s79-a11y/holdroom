@@ -496,32 +496,80 @@ function claimsFree(text: string): boolean {
   return /\b(?:free|no scheduled(?: events)?|nothing scheduled|no events)\b/i.test(text);
 }
 
-/** Availability asks are answered from the calendar read. Never say "free" when that read is missing or lists events. */
+function eventSpan(line: string): { start: number; end: number; title: string } {
+  const title = (line.split("—").pop() || line).trim();
+  const m = line.match(/(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})/);
+  if (!m) return { start: 0, end: 24 * 60, title };
+  const toMin = (h: string, min: string) => Number(h) * 60 + Number(min);
+  return { start: toMin(m[1], m[2]), end: toMin(m[3], m[4]), title };
+}
+
+/** Afternoon asks keep events that run past noon. Morning-only events stay out. Same event from two accounts is listed once. */
+function calendarLinesForAsk(lines: string[], query: string): string[] {
+  const afternoon = /\bafternoon\b/i.test(query);
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const line of lines) {
+    const ev = eventSpan(line);
+    const key = `${ev.title.toLowerCase()}|${ev.start}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (afternoon && ev.end <= 12 * 60 && ev.start < 12 * 60) continue;
+    kept.push(line);
+  }
+  return kept;
+}
+
+/** Availability asks are answered from the calendar read. Never say "free" when that read is missing. */
 export function calendarHonesty(state: HarnessState, modelText?: string): string | undefined {
   if (!isAvailabilityAsk(state)) return undefined;
   const cal = state.evidence.filter((e) => e.source === "calendar");
-  const lines = cal
+  const raw = cal
     .flatMap((e) => e.text.split("\n"))
     .map((line) => line.trim())
     .filter((line) => line && !/^No events in that window\.?$/.test(line));
+  const lines = calendarLinesForAsk(raw, state.query);
   if (lines.length) {
     const mentioned = (line: string) => {
       if (!modelText) return false;
-      const title = (line.split("—").pop() || line).trim().toLowerCase();
+      const title = eventSpan(line).title.toLowerCase();
       return title.length > 2 && modelText.toLowerCase().includes(title.slice(0, Math.min(24, title.length)));
     };
     if (modelText && !claimsFree(modelText) && lines.every(mentioned)) return undefined;
-    return `Here is what is on your calendar:\n\n${lines.map((line) => `- ${line}`).join("\n")}`;
+    const heading = cal.find((e) => e.title)?.title || "Calendar";
+    return `${heading}:\n\n${lines.map((line) => `- ${line}`).join("\n")}`;
+  }
+  if (raw.length && /\bafternoon\b/i.test(state.query)) {
+    return "Nothing on your calendar that afternoon.";
   }
   const calendarFailed = state.sourceErrors?.some((e) => e.source === "calendar");
   const calendarSearched = state.searched.some((s) => s.startsWith("calendar"));
-  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim()));
+  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim())) || (raw.length > 0 && lines.length === 0);
   if (!modelText) {
-    if (calendarFailed || (calendarSearched && !cal.length)) return "I couldn't read your calendar, so I can't say whether you're free.";
+    if (emptyRead && raw.length > 0) return undefined;
+    if (calendarFailed || (calendarSearched && !cal.length)) return "I couldn't read your calendar, so I can't say whether that window is open.";
     return undefined;
   }
-  if (claimsFree(modelText) && !emptyRead) return "I couldn't read your calendar, so I can't say whether you're free.";
+  if (claimsFree(modelText) && !emptyRead) return "I couldn't read your calendar, so I can't say whether that window is open.";
   return undefined;
+}
+
+const EMAIL_ASK_STOP = new Set("email emails emailed inbox gmail did any anyone who somebody someone have about the was there is this that just really".split(" "));
+
+function emailTopicTerms(state: Pick<HarnessState, "intent">): string[] {
+  return state.intent.terms.filter((term) => term.length > 3 && !EMAIL_ASK_STOP.has(term));
+}
+
+/** Mail counts only when it actually mentions the thing they asked about. An unrelated inbox hit must not license "yes, there is an email." */
+function topicalMail(state: HarnessState) {
+  const terms = emailTopicTerms(state);
+  return state.evidence.filter((item) => {
+    if (item.source !== "mail") return false;
+    const hay = `${item.title}\n${item.text}`.toLowerCase();
+    if (!hay.trim()) return false;
+    if (!terms.length) return true;
+    return terms.every((term) => hay.includes(term));
+  });
 }
 
 /** "Did anyone email about X?" with only a Drive file is not an email. */
@@ -530,7 +578,7 @@ export function noEmailAnswer(state: HarnessState): string | undefined {
   const q = state.query;
   if (!/\b(?:e-?mails?|emailed|inbox|gmail)\b/i.test(q)) return undefined;
   if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
-  if (state.evidence.some((e) => e.source === "mail" && `${e.title} ${e.text}`.trim())) return undefined;
+  if (topicalMail(state).length) return undefined;
   const looked = state.searched.some((s) => s.startsWith("mail")) || state.intent.sources.includes("mail");
   if (!looked) return undefined;
   const file = state.evidence.find((e) => (e.source === "files" || e.source === "library") && e.title);
@@ -1015,17 +1063,56 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
 
 const PLACEHOLDER_EMAIL = /@(?:example\.(?:com|org|net)|example\.email|email\.com|test\.com|mailinator\.com|domain\.com|yourdomain\.com|fake\.com)$/i;
 
-function emailsIn(text: string): string[] {
-  return [...String(text || "").matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map((m) => m[0]);
+function askedPerson(query: string): string {
+  const match = query.match(/\b(?:reply to|email to|write to|to|with)\s+([A-Za-z]{2,})\b/);
+  const word = (match?.[1] || "").toLowerCase();
+  if (!word || /^(?:the|a|an|me|him|her|them|this|that|sign|it|us)$/.test(word)) return "";
+  return word;
 }
 
-/** Prefer the address on the thread. robert@example.com is never a real recipient. */
-function resolveDraftAddress(rawTo: string, candidates: string[]): string {
-  const real = candidates.filter((addr, i, all) => addr.includes("@") && !PLACEHOLDER_EMAIL.test(addr) && all.findIndex((x) => x.toLowerCase() === addr.toLowerCase()) === i);
+interface NamedAddress {
+  name: string;
+  email: string;
+}
+
+function namedAddresses(state: HarnessState): NamedAddress[] {
+  const out: NamedAddress[] = [];
+  const push = (name: string, email: string) => {
+    const addr = email.trim();
+    if (!addr.includes("@") || PLACEHOLDER_EMAIL.test(addr)) return;
+    if (out.some((row) => row.email.toLowerCase() === addr.toLowerCase())) return;
+    out.push({ name: name.trim(), email: addr });
+  };
+  for (const item of state.evidence) {
+    if (item.meta?.replyToEmail) push("", item.meta.replyToEmail);
+    const from = `${item.title}\n${item.text}`;
+    for (const match of from.matchAll(/From:\s*([^<\n]*?)\s*<?([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})>?/gi)) {
+      push(match[1] || "", match[2]);
+    }
+  }
+  for (const email of state.anchor?.emails || []) push("", email);
+  return out;
+}
+
+/** A reply to Robert goes to Robert's address, never a placeholder and never someone else's thread. */
+function resolveDraftAddress(rawTo: string, state: HarnessState): string {
+  const people = namedAddresses(state);
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const matchesPerson = (row: NamedAddress) => {
+    if (!person) return false;
+    const local = row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
+    return row.name.toLowerCase().includes(person) || local.includes(person);
+  };
+  const named = people.find(matchesPerson);
+  if (named) return named.email;
+  if (person) {
+    const local = rawTo.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
+    if (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo) && local.includes(person)) return rawTo;
+    return "";
+  }
   if (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo)) return rawTo;
   const local = (rawTo.split("@")[0] || rawTo).toLowerCase().replace(/[^a-z]/g, "");
-  const named = local ? real.find((addr) => addr.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local)) : undefined;
-  return named || real[0] || "";
+  return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
 function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>): EmailDraftCard {
@@ -1042,12 +1129,7 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
     mailEvidence.find((e) => rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
     mailEvidence.find((e) => state.anchor?.refs?.includes(e.ref || "")) ||
     mailEvidence[0];
-  const candidates = [
-    matched?.meta?.replyToEmail || "",
-    ...(state.anchor?.emails || []),
-    ...state.evidence.flatMap((item) => emailsIn(`${item.title}\n${item.text}`)),
-  ];
-  const resolvedTo = resolveDraftAddress(rawTo, candidates) || (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo) ? rawTo : "");
+  const resolvedTo = resolveDraftAddress(rawTo, state);
   const body = rawBody && resolvedTo ? rawBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : rawBody;
   const fallbackSub = matched?.meta?.subject || matched?.title || state.anchor?.subjects?.[0] || "";
   const resolvedSubject = rawSubject || (fallbackSub ? (/^re:/i.test(fallbackSub) ? fallbackSub : `Re: ${fallbackSub}`) : "");
@@ -1151,18 +1233,82 @@ export function claimCorpus(state: HarnessState) {
   });
 }
 
-function moneyFigures(text: string): string[] {
-  return [...String(text || "").matchAll(/\$\s?\d[\d,]*(?:\.\d{2})?/g)].map((m) => m[0].replace(/\s+/g, ""));
+const STORE_RE = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|South Store)\b/i;
+
+interface InvoiceFact {
+  amount: string;
+  store?: string;
+  id?: string;
 }
 
-/** Invoice asks keep the dollar amounts that were actually read, even if the model skipped them. */
-function ensureInvoiceAmounts(state: HarnessState, text: string): string {
-  if (!/\b(?:invoices?|owe|how much|total|tacos?)\b/i.test(state.query)) return text;
-  const present = new Set(moneyFigures(text).map((n) => n.replace(/[$,]/g, "")));
-  const fromEvidence = [...new Set(state.evidence.flatMap((item) => moneyFigures(`${item.title}\n${item.text}`)))];
-  const missing = fromEvidence.filter((amount) => !present.has(amount.replace(/[$,]/g, ""))).slice(0, 6);
-  if (!missing.length) return text;
-  return `${text}\n\nAmounts in what I read: ${missing.join(", ")}.`;
+function parseInvoiceFacts(text: string): InvoiceFact[] {
+  const facts: InvoiceFact[] = [];
+  const chunks = text.split(/\n\s*\n|(?=Invoice\s*#)/i);
+  for (const chunk of chunks) {
+    const id = chunk.match(/\binvoice\s*#\s*(\d{3,})\b/i)?.[1] || chunk.match(/#\s*(\d{3,})\b/)?.[1];
+    const store = chunk.match(STORE_RE)?.[1];
+    for (const match of chunk.matchAll(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})\b/g)) {
+      const amount = match[1].replace(/,/g, "");
+      if (facts.some((fact) => fact.amount === amount && fact.id === id)) continue;
+      facts.push({ amount, store, id });
+    }
+  }
+  return facts;
+}
+
+function invoiceFacts(state: HarnessState): InvoiceFact[] {
+  const terms = state.intent.terms.filter((term) => term.length > 2 && !/^(owe|anything|store|one|for|the|which|what|about)$/.test(term));
+  const pool = state.evidence.filter((item) => item.source !== "memory");
+  const topical = terms.length
+    ? pool.filter((item) => terms.some((term) => `${item.title}\n${item.text}`.toLowerCase().includes(term)))
+    : pool;
+  const docs = (topical.length ? topical : pool).map((item) => `${item.title}\n${item.text}`);
+  const facts: InvoiceFact[] = [];
+  for (const doc of docs) {
+    for (const fact of parseInvoiceFacts(doc)) {
+      if (!facts.some((have) => have.amount === fact.amount)) facts.push(fact);
+    }
+  }
+  return facts;
+}
+
+function storeTitle(store: string): string {
+  return store.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/**
+ * Pair each invoice amount with the store in the same invoice. Never append a scraped
+ * "Amounts in what I read" line — that leaked quote fragments like $80 and $80,539.
+ */
+function invoiceGrounding(state: HarnessState, text: string): string {
+  const cleaned = text.replace(/\n*Amounts in what I read:.*$/gim, "").trim();
+  const q = state.query.toLowerCase();
+  const aboutMoney = /\b(?:owe|invoices?|which store|what store)\b/.test(q) || /\b\d{3,}(?:\.\d{2})?\b/.test(q);
+  if (!aboutMoney) return cleaned;
+  const facts = invoiceFacts(state);
+  if (!facts.length) return cleaned;
+  const asked = q.match(/\b(\d{3,}(?:\.\d{2})?)\b/)?.[1];
+  if (asked && /\bstore\b/.test(q)) {
+    const fact = facts.find((row) => row.amount.startsWith(asked) || row.id === asked);
+    if (!fact) return cleaned;
+    const where = fact.store ? storeTitle(fact.store) : "a store I couldn't name from the invoice";
+    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${where}.`;
+  }
+  if (/\b(?:owe|invoices?)\b/.test(q)) {
+    const wrongStore = facts.some((fact) => {
+      if (!fact.store) return false;
+      const amountAt = cleaned.indexOf(fact.amount);
+      if (amountAt < 0) return false;
+      const window = cleaned.slice(Math.max(0, amountAt - 80), amountAt + 80).toLowerCase();
+      const own = fact.store.toLowerCase();
+      return STORE_RE.test(window) && !window.includes(own);
+    });
+    const missing = facts.some((fact) => !cleaned.includes(fact.amount));
+    if (!wrongStore && !missing) return cleaned;
+    const lines = facts.map((fact) => `- $${fact.amount}${fact.id ? ` (#${fact.id})` : ""}${fact.store ? ` — ${storeTitle(fact.store)}` : ""}`);
+    return `Here's what those invoices say:\n\n${lines.join("\n")}`;
+  }
+  return cleaned;
 }
 
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
@@ -1175,7 +1321,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     const cal = calendarHonesty(state, text);
     if (cal) return cal;
   }
-  if (!state.config.verifyClaims) return draft ? text : ensureInvoiceAmounts(state, text);
+  if (!state.config.verifyClaims) return draft ? text : invoiceGrounding(state, text);
   // Plain chat (haiku, math, thanks) has nothing to ground against.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
   const result = verifyAnswer(text, claimCorpus(state), { draft });
@@ -1187,7 +1333,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     flagged: (prev?.flagged || 0) + result.flagged,
     kinds: [...new Set([...(prev?.kinds || []), ...result.unsupported.map((c) => c.kind)])],
   };
-  return draft ? result.text : ensureInvoiceAmounts(state, result.text);
+  return draft ? result.text : invoiceGrounding(state, result.text);
 }
 
 export function finishRemember(state: HarnessState, fact: string) {
