@@ -1,3 +1,7 @@
+# Hatch OS Mobile — superseded by the light messenger
+
+Presence v4 dark-only (`#09090B`, graphite bubbles, blue `#406AD6`) is replaced by the approved light messenger: canvas `#FBFBFD`, assistant bubbles `#F0F0F0`, user bubbles violet `#6B4FD8`. Do not build the blue colorway. The notes below are historical.
+
 # Hatch OS Mobile — Presence v4 Implementation Spec
 
 **Target:** Expo / React Native iOS app (EAS TestFlight build)  

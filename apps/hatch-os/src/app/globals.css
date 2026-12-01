@@ -1,10 +1,10 @@
 :root, [data-theme="light"] {
   color-scheme: light;
-  --ink: #09090b;
-  --navy: #111113;
-  --accent: #059669;
-  --page: #ffffff;
-  --sidebar: #f7f7f8;
+  --ink: #17171c;
+  --navy: #17171c;
+  --accent: #6b4fd8;
+  --page: #fbfbfd;
+  --sidebar: #f2f1f8;
   --paper: #ffffff;
   --cream: #f7f7f8;
   --muted: #52525b;
@@ -46,7 +46,7 @@ html, body {
 html { -webkit-text-size-adjust: 100%; }
 
 body {
-  font-family: var(--font-inter), Inter, system-ui, -apple-system, sans-serif;
+  font-family: var(--font-geist), Geist, ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: var(--ink);
   background: var(--page);
   line-height: 1.5;

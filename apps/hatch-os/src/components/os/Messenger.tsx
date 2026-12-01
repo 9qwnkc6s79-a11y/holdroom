@@ -6,12 +6,12 @@ import { useHatch } from "@/components/AppProvider";
 import { MarkdownPreview } from "@/components/MarkdownPreview";
 import { BlobAvatar, InitialAvatar } from "@/components/os/Avatar";
 import { IconPicker } from "@/components/os/IconPicker";
-import { IconArrowUp, IconCamera, IconChevronDown, IconChevronLeft, IconDots, IconFile, IconFlag, IconGrid, IconImage, IconPlus, IconScan, IconSettings, IconX } from "@/components/os/Icons";
+import { IconArrowUp, IconCamera, IconChevronDown, IconChevronLeft, IconFile, IconImage, IconLock, IconMail, IconMic, IconMonitor, IconPlus, IconScan, IconSearch, IconSettings, IconWave, IconX } from "@/components/os/Icons";
 import { ModelEthics } from "@/components/os/ModelEthics";
 import { EmailDraftCard } from "@/components/os/EmailDraftCard";
 import { SettingsScreen } from "@/components/os/SettingsScreen";
 import { AGENT_COLORS, FIRM_MODEL, type HatchAgent } from "@/lib/agents";
-import { FINANCE, HQ_OPS, LEGAL, NORTH_DESK, SOUTH_DESK } from "@/lib/departments";
+import { FINANCE, HQ_OPS, LEGAL, NORTH_DESK, SOUTH_DESK, workspaceLabel } from "@/lib/departments";
 import { ACCEPT_ATTR, kindFromFilename } from "@/lib/files";
 import { browserImageDataUrl } from "@/lib/image-client";
 import { forStorage, isRasterImage } from "@/lib/images";
@@ -159,8 +159,11 @@ export function Messenger() {
   const [find, setFind] = useState("");
   const [draft, setDraft] = useState("");
   const [chips, setChips] = useState<DraftChip[]>([]);
-  const [apps, setApps] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [listSearch, setListSearch] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const [booting, setBooting] = useState(true);
+  const [paneTab, setPaneTab] = useState<"details" | "knowledge" | "computer">("computer");
   const [seen, setSeen] = useState<Record<string, string>>({});
   const [account, setAccount] = useState("Partner");
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -229,6 +232,7 @@ export function Messenger() {
   }
 
   async function load() {
+    try {
     const [agentRes, threadRes] = await Promise.all([
       fetch("/api/agents", { cache: "no-store" }),
       fetch("/api/threads", { cache: "no-store" }),
@@ -245,6 +249,9 @@ export function Messenger() {
       writeTranscripts(merged);
       return merged;
     });
+    } finally {
+      setBooting(false);
+    }
   }
 
   useEffect(() => {
@@ -358,6 +365,85 @@ export function Messenger() {
     return hay.includes(query.trim().toLowerCase());
   });
   const unreadCount = agents.filter(unread).length;
+  const hiddenCount = agents.filter((item) => item.muted).length;
+  const roster = rows.filter((item) => (showHidden ? item.muted : !item.muted));
+  const leadRows = roster.filter((item) => item.id === "general" || item.departmentId === "enterprise");
+  const grouped = new Map<string, HatchAgent[]>();
+  for (const item of roster) {
+    if (item.id === "general" || item.departmentId === "enterprise") continue;
+    const key = workspaceLabel(item.departmentId) || "Firm";
+    grouped.set(key, [...(grouped.get(key) || []), item]);
+  }
+
+  function dictate() {
+    type Rec = {
+      lang: string;
+      start: () => void;
+      onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+    };
+    const host = window as Window & { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec };
+    const Ctor = host.SpeechRecognition || host.webkitSpeechRecognition;
+    if (!Ctor) {
+      setStatusNote("Dictation isn’t available in this browser.");
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "en-US";
+    rec.onresult = (event) => {
+      const said = event.results?.[0]?.[0]?.transcript || "";
+      if (said) setDraft((prev) => (prev ? `${prev} ${said}` : said));
+    };
+    try {
+      rec.start();
+    } catch {
+      setStatusNote("Dictation isn’t available in this browser.");
+    }
+  }
+
+  function agentRow(item: HatchAgent) {
+    const thread = latest.get(item.id);
+    const preview = thread?.messages.at(-1)?.text || item.description;
+    const on = item.id === agent?.id;
+    return (
+      <li key={item.id}>
+        <button
+          type="button"
+          className={`row${on ? " is-on" : ""}`}
+          onClick={() => {
+            if (heldRef.current) {
+              heldRef.current = false;
+              return;
+            }
+            setMenu(null);
+            router.push(`/chat?agent=${item.id}`);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenu({ id: item.id, x: event.clientX, y: event.clientY });
+          }}
+          onPointerDown={() => {
+            const timer = window.setTimeout(() => {
+              heldRef.current = true;
+              setMenu({ id: item.id, x: 24, y: 120 });
+            }, 480);
+            const clear = () => window.clearTimeout(timer);
+            window.addEventListener("pointerup", clear, { once: true });
+            window.addEventListener("pointercancel", clear, { once: true });
+          }}
+        >
+          <BlobAvatar color={item.color} icon={item.icon} size={wide ? 34 : 44} label={item.name} />
+          <span className="row-copy">
+            <span className="row-name">{item.name}{item.pinned ? <span className="star" aria-label="Pinned"> ★</span> : null}</span>
+            <span className="row-preview">{preview.replace(/\s+/g, " ").slice(0, 80)}</span>
+          </span>
+          <span className="row-side">
+            <span className="row-time">{clock(thread?.updatedAt)}</span>
+            {unread(item) ? <span className="unread" aria-label="Unread" /> : <span className="unread is-off" />}
+          </span>
+        </button>
+      </li>
+    );
+  }
 
   function threadIdFor(agentId: string) {
     return readTranscripts().find((item) => item.agentId === agentId)?.id || `local-${agentId}`;
@@ -758,70 +844,50 @@ export function Messenger() {
     : messages;
 
   return (
-    <div className={`msg${wide ? " is-wide" : ""}`}>
+    <div className={`msg${wide ? " is-wide" : ""}${infoOpen && wide ? " is-pane" : ""}`}>
       {showList ? (
-        <section className="inbox" aria-label="Agents">
-          <header className="inbox-top">
-            <button type="button" className="round" aria-label="Account and settings" onClick={() => { setSettingsPage("home"); setSettingsOpen(true); }}>
-              <InitialAvatar label={account} size={40} />
-            </button>
-            <button type="button" className="round" aria-label="New agent" onClick={() => setCreating(true)}>
-              <IconPlus />
-            </button>
-          </header>
-          <div className="pins">
-            {agents.filter((item) => item.pinned).map((item) => (
-              <button key={item.id} type="button" className="pin" onClick={() => router.push(`/chat?agent=${item.id}`)}>
-                <BlobAvatar color={item.color} icon={item.icon} size={72} label={item.name} badge={item.id === "general"} />
-                <span>{item.name}</span>
+        <section className="inbox" aria-label="Assistants">
+          <header className="side-top">
+            {wide ? null : (
+              <button type="button" className="round" aria-label="Account and settings" onClick={() => { setSettingsPage("home"); setSettingsOpen(true); }}>
+                <InitialAvatar label={account} size={28} />
               </button>
-            ))}
-          </div>
+            )}
+            <span style={{ display: "flex", gap: 4 }}>
+              {wide ? (
+                <button type="button" className="iconbtn" aria-label="Search" onClick={() => setListSearch((value) => !value)}>
+                  <IconSearch />
+                </button>
+              ) : null}
+              <button type="button" className="iconbtn fill" aria-label="New assistant" onClick={() => setCreating(true)}>
+                <IconPlus />
+              </button>
+            </span>
+          </header>
+          <h1 className="inbox-title">Assistants</h1>
+          {!wide || listSearch ? (
+            <input
+              className="find side-find"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search"
+              aria-label="Search assistants"
+              autoFocus={wide && listSearch}
+            />
+          ) : null}
           <ul className="rows">
-            {rows.map((item) => {
-              const thread = latest.get(item.id);
-              const preview = thread?.messages.at(-1)?.text || item.description;
-              const on = item.id === agent?.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className={`row${on ? " is-on" : ""}`}
-                    onClick={() => {
-                      if (heldRef.current) {
-                        heldRef.current = false;
-                        return;
-                      }
-                      setMenu(null);
-                      router.push(`/chat?agent=${item.id}`);
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setMenu({ id: item.id, x: event.clientX, y: event.clientY });
-                    }}
-                    onPointerDown={() => {
-                      const hold = window.setTimeout(() => {
-                        heldRef.current = true;
-                        setMenu({ id: item.id, x: 24, y: 120 });
-                      }, 480);
-                      const clear = () => window.clearTimeout(hold);
-                      window.addEventListener("pointerup", clear, { once: true });
-                      window.addEventListener("pointercancel", clear, { once: true });
-                    }}
-                  >
-                    <BlobAvatar color={item.color} icon={item.icon} size={52} label={item.name} />
-                    <span className="row-copy">
-                      <span className="row-name">{item.name}</span>
-                      <span className="row-preview">{preview.replace(/\s+/g, " ").slice(0, 80)}</span>
-                    </span>
-                    <span className="row-side">
-                      <span className="row-time">{clock(thread?.updatedAt)}</span>
-                      {unread(item) ? <span className="unread" aria-label="Unread" /> : <span className="unread is-off" />}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
+            {booting && !agents.length ? <li className="sec-label">Opening assistants…</li> : null}
+            {!booting && !agents.length ? <li className="sec-label">No assistants yet.</li> : null}
+            {query && !roster.length && agents.length ? <li className="sec-label">No matches.</li> : null}
+            {leadRows.map(agentRow)}
+            {[...grouped.entries()].map(([label, items]) => (
+              <li key={label}>
+                <div className="sec-label">{label}</div>
+                <ul className="rows" style={{ padding: 0, overflow: "visible" }}>
+                  {items.map(agentRow)}
+                </ul>
+              </li>
+            ))}
           </ul>
           {unreadCount > 0 ? (
             <button
@@ -836,26 +902,18 @@ export function Messenger() {
               <IconChevronDown size={14} />
             </button>
           ) : null}
-          <form className="dock" onSubmit={(event) => event.preventDefault()}>
-            <button type="button" className="round" aria-label="Apps" onClick={() => setApps((value) => !value)}>
-              <IconGrid />
-            </button>
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search"
-              aria-label="Search agents"
-            />
-          </form>
-          {apps ? (
-            <div className="popover apps-pop">
-              <button type="button" onClick={() => { setApps(false); router.push("/library"); }}>Library</button>
-              <button type="button" onClick={() => { setApps(false); router.push("/routines"); }}>Routines</button>
-              <button type="button" onClick={() => { setApps(false); setSettingsPage("home"); setSettingsOpen(true); }}>Settings</button>
-              <button type="button" onClick={() => { setApps(false); setSettingsPage("vault"); setSettingsOpen(true); }}>Vault</button>
-              <button type="button" onClick={() => { setApps(false); setSettingsPage("audit"); setSettingsOpen(true); }}>Audit</button>
-            </div>
-          ) : null}
+          <button type="button" className="hidden-row" onClick={() => setShowHidden((value) => !value)}>
+            <span>{showHidden ? "Showing hidden" : "Hidden assistants"}</span>
+            <span>{hiddenCount}</span>
+          </button>
+          <button type="button" className="acct" onClick={() => { setSettingsPage("home"); setSettingsOpen(true); }}>
+            <InitialAvatar label={account} size={30} />
+            <span>
+              <span className="nm">{account}</span>
+              <span className="sub">Your firm · Hatch OS</span>
+            </span>
+          </button>
+          <p className="list-foot">Private to your firm · Hidden assistants ({hiddenCount})</p>
         </section>
       ) : null}
 
@@ -864,19 +922,22 @@ export function Messenger() {
           {agent ? (
             <>
               <header className="chat-top">
-                <button type="button" className="round" aria-label="Back" onClick={() => router.push("/chat")}>
+                <button type="button" className="round back-btn" aria-label="Back" onClick={() => router.push("/chat")}>
                   <IconChevronLeft />
                 </button>
-                <button type="button" className="who" onClick={() => setInfoOpen(true)}>
+                <button type="button" className="who" onClick={() => { setPaneTab("details"); setInfoOpen(true); }}>
                   <BlobAvatar color={agent.color} icon={agent.icon} size={28} label={agent.name} />
                   <span>{agent.name}</span>
                 </button>
-                <button type="button" className="round" aria-label="Send feedback" onClick={() => window.dispatchEvent(new Event("hatch-feedback"))}>
-                  <IconFlag />
-                </button>
-                <button type="button" className="round" aria-label="More" onClick={() => setMoreOpen(true)}>
-                  <IconDots />
-                </button>
+                <div className="head-right">
+                  <span className="private-label">Private to your firm</span>
+                  <button type="button" className="iconbtn" aria-label="Computer" onClick={() => { setPaneTab("computer"); setInfoOpen(true); }}>
+                    <IconMonitor />
+                  </button>
+                  <button type="button" className="iconbtn gear" aria-label="Assistant settings" onClick={() => setMoreOpen(true)}>
+                    <IconSettings />
+                  </button>
+                </div>
               </header>
               {chatSearch ? (
                 <input className="find" value={find} onChange={(event) => setFind(event.target.value)} placeholder="Search in chat" aria-label="Search in chat" />
@@ -914,6 +975,7 @@ export function Messenger() {
                     </div>
                   </div>
                 ) : null}
+                <div className="thread-col">
                 {visibleMessages.map((message) => {
                   const parsed = choicesOf(message.text);
                   const mine = message.role === "user";
@@ -977,18 +1039,23 @@ export function Messenger() {
                         {message.approval?.tool === "routine_create" ? (
                           <RoutineProposalCard approval={message.approval} onDecide={(decision, edits) => decide(message, decision, edits)} />
                         ) : message.approval ? (
-                          <div className="approve">
-                            <strong>{message.approval.title}</strong>
-                            <p>{message.approval.summary}</p>
-                            {message.approval.status === "pending" ? (
-                              <div className="row-actions">
-                                <button type="button" onClick={() => void decide(message, "approved")}>Approve</button>
-                                <button type="button" className="ghost" onClick={() => void decide(message, "cancelled")}>Deny</button>
-                              </div>
-                            ) : (
-                              <p>{message.approval.status === "approved" ? "Approved" : "Denied"}</p>
-                            )}
+                          <div className="approve" role="group" aria-label="Approval request">
+                            <div className="approve-app"><span className="ic"><IconMail /></span>{message.approval.title}</div>
+                            <h4>{message.approval.title}</h4>
+                            {message.approval.summary ? <p className="body">{message.approval.summary}</p> : null}
+                            <div className="card-foot">
+                              <span className="need">{message.approval.status === "pending" ? "Needs your approval" : message.approval.status === "approved" ? "Approved" : "Denied"}</span>
+                              {message.approval.status === "pending" ? (
+                                <div className="btns">
+                                  <button type="button" className="ghost" onClick={() => void decide(message, "cancelled")}>Deny</button>
+                                  <button type="button" onClick={() => void decide(message, "approved")}>Approve</button>
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
+                        ) : null}
+                        {message.emailDraft || /mail|email/i.test(`${message.approval?.tool || ""} ${message.approval?.title || ""}`) ? (
+                          <p className="vault-note"><IconLock />The mailbox password stays in your vault. I never see it.</p>
                         ) : null}
                         {parsed.choices.length ? (
                           <div className="choices">
@@ -1012,6 +1079,7 @@ export function Messenger() {
                   );
                 })}
                 <div ref={endRef} />
+                </div>
               </div>
               <div className="chat-dock">
                 {showJump ? (
@@ -1054,13 +1122,13 @@ export function Messenger() {
                   </div>
                 ) : null}
                 <div className="composer-row">
-                  <button type="button" className="round" aria-label="Attach" onClick={() => setAttachOpen((value) => !value)}><IconPlus /></button>
+                  <button type="button" className="plus" aria-label="Attach" onClick={() => setAttachOpen((value) => !value)}><IconPlus /></button>
                   <textarea
                     ref={inputRef}
                     rows={1}
                     value={draft}
-                    placeholder={`Ask ${agent.name}`}
-                    aria-label={`Ask ${agent.name}`}
+                    placeholder={`Message ${agent.name}`}
+                    aria-label={`Message ${agent.name}`}
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.shiftKey) {
@@ -1069,16 +1137,19 @@ export function Messenger() {
                       }
                     }}
                   />
-                  <button
-                    type="submit"
-                    className="send"
-                    aria-label="Send"
-                    disabled={!draft.trim() && !chips.length}
-                  >
-                    <IconArrowUp />
-                  </button>
+                  <button type="button" className="mic" aria-label="Dictate" onClick={dictate}><IconMic /></button>
+                  {draft.trim() || chips.length ? (
+                    <button type="submit" className="voice-go" aria-label="Send">
+                      <IconArrowUp />
+                    </button>
+                  ) : (
+                    <button type="button" className="voice-go" aria-label="Voice chat" onClick={dictate}>
+                      <IconWave />
+                    </button>
+                  )}
                 </div>
               </form>
+              <p className="private">Runs on your firm’s own single-tenant server. Sends wait for you.</p>
               </div>
               {attachOpen ? (
                 <div className="popover attach" role="menu">
@@ -1117,7 +1188,8 @@ export function Messenger() {
           <button type="button" onClick={() => { setMoreOpen(false); setInfoOpen(true); }}>Agent info</button>
           <button type="button" onClick={() => { setMoreOpen(false); setAgentSettings(true); }}>Settings</button>
           <button type="button" onClick={() => { setMoreOpen(false); setChatSearch((value) => !value); }}>Search in chat</button>
-          <button type="button" onClick={() => { void saveAgent({ ...agent, muted: !agent.muted }); setMoreOpen(false); }}>{agent.muted ? "Unmute" : "Mute"}</button>
+          <button type="button" onClick={() => { setMoreOpen(false); window.dispatchEvent(new Event("hatch-feedback")); }}>Send feedback</button>
+          <button type="button" onClick={() => { void saveAgent({ ...agent, muted: !agent.muted }); setMoreOpen(false); }}>{agent.muted ? "Show in list" : "Hide assistant"}</button>
           <button type="button" onClick={() => setMoreOpen(false)}>Close</button>
         </div>
       ) : null}
@@ -1125,6 +1197,8 @@ export function Messenger() {
       {infoOpen && agent ? (
         <InfoPane
           agent={agent}
+          tab={paneTab}
+          onTab={setPaneTab}
           onClose={() => setInfoOpen(false)}
           onSettings={() => { setInfoOpen(false); setAgentSettings(true); }}
         />
@@ -1234,7 +1308,19 @@ export function Messenger() {
   }
 }
 
-function InfoPane({ agent, onClose, onSettings }: { agent: HatchAgent; onClose: () => void; onSettings: () => void }) {
+function InfoPane({
+  agent,
+  tab,
+  onTab,
+  onClose,
+  onSettings,
+}: {
+  agent: HatchAgent;
+  tab: "details" | "knowledge" | "computer";
+  onTab: (tab: "details" | "knowledge" | "computer") => void;
+  onClose: () => void;
+  onSettings: () => void;
+}) {
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => {
@@ -1249,33 +1335,62 @@ function InfoPane({ agent, onClose, onSettings }: { agent: HatchAgent; onClose: 
       });
   }, [agent]);
   return (
-    <aside className="info" role="dialog" aria-label={`${agent.name} info`}>
-      <header>
-        <button type="button" className="round" onClick={onClose} aria-label="Close"><IconX /></button>
-        <button type="button" className="round" onClick={onSettings} aria-label="Agent settings"><IconSettings /></button>
-      </header>
-      <BlobAvatar color={agent.color} icon={agent.icon} size={84} label={agent.name} />
-      <h2>{agent.name}</h2>
-      <p>{agent.description}</p>
-      <h3>Routines</h3>
-      {routines.map((routine) => (
-        <p key={routine.id} className="info-row">
-          <strong>{routine.name}</strong> · {routine.schedule} · {routine.enabled ? "On" : "Paused"}
-          <button type="button" onClick={() => void fetch("/api/routines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...routine, enabled: !routine.enabled }) }).then(() => setRoutines((prev) => prev.map((item) => item.id === routine.id ? { ...item, enabled: !item.enabled } : item)))}>{routine.enabled ? "Pause" : "Resume"}</button>
-        </p>
-      ))}
-      <button type="button" onClick={() => {
-        const name = window.prompt("Routine name", "Afternoon check");
-        const prompt = name ? window.prompt("Prompt", "What should be ready?") : null;
-        if (!name || !prompt) return;
-        void fetch("/api/routines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId: agent.id, name, prompt, schedule: "weekdays 17:00" }) })
-          .then((res) => res.json())
-          .then((data: { routine?: Routine }) => { if (data.routine) setRoutines((prev) => [data.routine!, ...prev]); });
-      }}>Add routine</button>
-      <h3>Sources</h3>
-      <p className="fine">File room on this system. Google Drive is not connected.</p>
-      <h3>Files</h3>
-      {files.length ? files.map((file) => <p key={file.id} className="info-row">{file.name}</p>) : <p className="fine">No files in this room yet.</p>}
+    <aside className="info" role="dialog" aria-label={`${agent.name} details`}>
+      <div className="pane-ctl">
+        <button type="button" className="iconbtn" onClick={onSettings} aria-label="Assistant settings"><IconSettings /></button>
+        <button type="button" className="iconbtn" onClick={onClose} aria-label="Close"><IconX /></button>
+      </div>
+      <div className="info-hero">
+        <BlobAvatar color={agent.color} icon={agent.icon} size={64} label={agent.name} />
+        <h2>{agent.name}</h2>
+        <p className="subt">{agent.title || agent.description || "Assistant"} · single-tenant</p>
+        <div className="seg" role="tablist">
+          <button type="button" className={tab === "details" ? "on" : ""} onClick={() => onTab("details")}>Details</button>
+          <button type="button" className={tab === "knowledge" ? "on" : ""} onClick={() => onTab("knowledge")}>Knowledge</button>
+          <button type="button" className={tab === "computer" ? "on" : ""} onClick={() => onTab("computer")}>Computer</button>
+        </div>
+      </div>
+      {tab === "computer" ? (
+        <>
+          <div className="screen-ph" aria-hidden="true">
+            <div className="bar"><i></i><i></i><i></i><div className="url">Firm workspace</div></div>
+            <div className="doc">
+              <div style={{ width: "30%" }}><div className="sk" style={{ width: "80%" }} /><div className="sk" style={{ width: "65%" }} /><div className="sk" style={{ width: "72%" }} /></div>
+              <div style={{ flex: 1, background: "#fff", border: "1px solid var(--line)", borderRadius: 10, padding: 16 }}>
+                <div className="sk" style={{ width: "40%", height: 13, background: "#DCDCE6" }} />
+                <div className="sk" /><div className="sk" style={{ width: "92%" }} /><div className="sk" style={{ width: "70%" }} />
+              </div>
+            </div>
+          </div>
+          <p className="screen-caption">{agent.name}’s screen · placeholder</p>
+        </>
+      ) : null}
+      {tab === "details" ? <p className="fine" style={{ marginTop: 18 }}>{agent.description || "This assistant drafts. Nothing goes out until you approve it."}</p> : null}
+      {tab === "knowledge" ? (
+        <>
+          <h3>Files</h3>
+          {files.length ? files.map((file) => <p key={file.id} className="rt"><span>{file.name}</span></p>) : <p className="fine">No files in this room yet.</p>}
+          <p className="fine">File room on this system. Connected drives show up here after you connect them.</p>
+        </>
+      ) : null}
+      <div className="routines">
+        <h3>Routines</h3>
+        {routines.length ? routines.map((routine) => (
+          <p key={routine.id} className="rt">
+            <span>{routine.name}</span>
+            <span className="when">{routine.schedule} · {routine.enabled ? "On" : "Paused"}</span>
+            <button type="button" onClick={() => void fetch("/api/routines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...routine, enabled: !routine.enabled }) }).then(() => setRoutines((prev) => prev.map((item) => item.id === routine.id ? { ...item, enabled: !item.enabled } : item)))}>{routine.enabled ? "Pause" : "Resume"}</button>
+          </p>
+        )) : <p className="fine">No routines yet.</p>}
+        <button type="button" className="text-btn" onClick={() => {
+          const name = window.prompt("Routine name", "Afternoon check");
+          const prompt = name ? window.prompt("Prompt", "What should be ready?") : null;
+          if (!name || !prompt) return;
+          void fetch("/api/routines", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId: agent.id, name, prompt, schedule: "weekdays 17:00" }) })
+            .then((res) => res.json())
+            .then((data: { routine?: Routine }) => { if (data.routine) setRoutines((prev) => [data.routine!, ...prev]); });
+        }}>Add routine</button>
+      </div>
     </aside>
   );
 }

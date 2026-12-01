@@ -14,9 +14,9 @@ const KNOWN_ROOMS: Record<string, string> = {
 
 const ENTERPRISE_ROOMS = ["hq-ops", "legal", "finance", "north-desk", "south-desk"];
 
-/** The product agent named Hatch reads as a second Hatch inside the app. */
+/** The firm’s main assistant is Hatch. Other assistants keep their own names. */
 export function agentLabel(agent: { id: string; name: string }): string {
-  if (agent.id === "general" || agent.name.trim().toLowerCase() === "hatch") return "General assistant";
+  if (agent.id === "general" || agent.name.trim().toLowerCase() === "hatch" || agent.name.trim().toLowerCase() === "general assistant") return "Hatch";
   return agent.name;
 }
 

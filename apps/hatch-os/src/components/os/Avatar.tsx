@@ -1,123 +1,20 @@
-import {
-  Activity,
-  BarChart3,
-  Bell,
-  BookOpen,
-  Briefcase,
-  Building2,
-  Calculator,
-  Calendar,
-  Camera,
-  ClipboardCheck,
-  Clock,
-  Code2,
-  Compass,
-  Cpu,
-  Crown,
-  Database,
-  FileCheck,
-  FlaskConical,
-  FolderKanban,
-  Gavel,
-  Globe,
-  Handshake,
-  Inbox,
-  KeyRound,
-  Landmark,
-  Layers,
-  Lock,
-  Mail,
-  Megaphone,
-  MessageSquare,
-  Package,
-  Palette,
-  PenTool,
-  Phone,
-  PieChart,
-  Radio,
-  Receipt,
-  Scale,
-  ScrollText,
-  Search,
-  Shield,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Target,
-  Terminal,
-  TrendingUp,
-  Truck,
-  UserCheck,
-  Users,
-  Wallet,
-  Workflow,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react";
-import { iconForAgent } from "@/lib/bot-icons";
+const TINTS = [
+  { bg: "#E3F3F2", fg: "#0B6E6D" },
+  { bg: "#FBF0E1", fg: "#8F520C" },
+  { bg: "#FBE7EE", fg: "#B4365E" },
+  { bg: "#EEEAFC", fg: "#5B47C8" },
+  { bg: "#E6F0FA", fg: "#22609A" },
+  { bg: "#E5F2E9", fg: "#2B6B41" },
+  { bg: "#ECECF2", fg: "#4A4A58" },
+];
 
-const ICONS: Record<string, LucideIcon> = {
-  briefcase: Briefcase,
-  compass: Compass,
-  target: Target,
-  crown: Crown,
-  shield: Shield,
-  sparkles: Sparkles,
-  "building-2": Building2,
-  layers: Layers,
-  "sliders-horizontal": SlidersHorizontal,
-  wrench: Wrench,
-  package: Package,
-  truck: Truck,
-  "clipboard-check": ClipboardCheck,
-  workflow: Workflow,
-  activity: Activity,
-  scale: Scale,
-  gavel: Gavel,
-  "shield-check": ShieldCheck,
-  "file-check": FileCheck,
-  lock: Lock,
-  "scroll-text": ScrollText,
-  landmark: Landmark,
-  "trending-up": TrendingUp,
-  calculator: Calculator,
-  receipt: Receipt,
-  "pie-chart": PieChart,
-  wallet: Wallet,
-  megaphone: Megaphone,
-  "pen-tool": PenTool,
-  palette: Palette,
-  globe: Globe,
-  radio: Radio,
-  camera: Camera,
-  handshake: Handshake,
-  users: Users,
-  phone: Phone,
-  mail: Mail,
-  calendar: Calendar,
-  "message-square": MessageSquare,
-  search: Search,
-  "book-open": BookOpen,
-  "bar-chart-3": BarChart3,
-  terminal: Terminal,
-  "code-2": Code2,
-  database: Database,
-  cpu: Cpu,
-  "flask-conical": FlaskConical,
-  "user-check": UserCheck,
-  "folder-kanban": FolderKanban,
-  inbox: Inbox,
-  "key-round": KeyRound,
-  clock: Clock,
-  bell: Bell,
-};
+function isHatch(label: string, icon?: string | null) {
+  const name = label.trim().toLowerCase();
+  return icon === "brackets" || name === "hatch" || name === "general assistant";
+}
 
-function HatchMark({ size = 24 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M9 8H7v2M15 8h2v2M9 16H7v-2M15 16h2v-2" />
-    </svg>
-  );
+export function HatchSphere({ size = 28 }: { size?: number }) {
+  return <span className="sphere" style={{ width: size, height: size }} aria-hidden="true" />;
 }
 
 export function AgentAvatar({
@@ -131,12 +28,23 @@ export function AgentAvatar({
   size?: number;
   live?: boolean;
 }) {
-  const id = iconForAgent({ name: label, icon });
-  const glyph = Math.max(14, Math.round(size * 0.46));
-  const Mark = id === "brackets" ? null : ICONS[id];
+  if (isHatch(label, icon)) {
+    return (
+      <span className="blob agent-avatar" style={{ width: size, height: size, background: "transparent" }} aria-hidden="true">
+        <HatchSphere size={size} />
+        {live ? <span className="blob-badge" /> : null}
+      </span>
+    );
+  }
+  const letter = (label.trim().charAt(0) || "H").toUpperCase();
+  const tint = TINTS[letter.charCodeAt(0) % TINTS.length];
   return (
-    <span className="blob agent-avatar" style={{ width: size, height: size }} aria-hidden="true">
-      {id === "brackets" || !Mark ? <HatchMark size={glyph} /> : <Mark size={glyph} strokeWidth={1.5} aria-hidden="true" />}
+    <span
+      className="letter-av"
+      style={{ width: size, height: size, background: tint.bg, color: tint.fg, fontSize: Math.max(12, Math.round(size * 0.42)) }}
+      aria-hidden="true"
+    >
+      {letter}
       {live ? <span className="blob-badge" /> : null}
     </span>
   );

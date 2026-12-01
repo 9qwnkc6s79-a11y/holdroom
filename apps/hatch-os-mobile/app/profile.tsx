@@ -153,7 +153,7 @@ export default function ProfileScreen() {
       <Modal visible={confirmDelete} transparent animationType="fade" onRequestClose={() => setConfirmDelete(false)}>
         <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", paddingHorizontal: 24 }}>
           <Pressable accessibilityLabel="Cancel account deletion" onPress={() => !deleting && setConfirmDelete(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
-          <View style={{ backgroundColor: "#18181B", borderRadius: 20, borderWidth: 1, borderColor: colors.line, padding: 20, gap: 12 }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: 20, borderWidth: 1, borderColor: colors.line, padding: 20, gap: 12 }}>
             <T style={[type.headerBrand, { color: colors.fg }]}>Delete account &amp; data?</T>
             <T style={[type.cardSubcopy, { color: colors.muted }]}>
               This removes your saved threads, uploaded files, connected app tokens, and Model &amp; Ethics settings from your firm’s host.

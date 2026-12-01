@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { EmptyNote, Screen, T } from "@/components/chrome";
-import { IconClose, IconGrid, IconPlus, IconSearch } from "@/components/icons";
+import { IconClose, IconPlus, IconSearch } from "@/components/icons";
 import { PressableScale } from "@/components/PressableScale";
 import { ShapeAvatar, shapeFor } from "@/components/ShapeAvatar";
 import { agentLabel, agentRows, formatWhen, initials, oneParam, threadUnread } from "@/lib/derive";
@@ -70,33 +70,28 @@ export default function BotsScreen() {
   return (
     <Screen bottom={false}>
       <View style={{ paddingHorizontal: 16, paddingTop: 6, flexDirection: "row", alignItems: "center" }}>
-        <PressableScale accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push("/profile")} style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: colors.avatarBg, alignItems: "center", justifyContent: "center" }}>
-          <T style={[type.metaLabel, { color: colors.fg }]}>{initials(who)}</T>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push("/profile")} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
+          <T style={[type.metaLabel, { color: colors.fgSecondary }]}>{initials(who)}</T>
         </PressableScale>
         <View style={{ flex: 1 }} />
-        <PressableScale accessibilityRole="button" accessibilityLabel="New chat" onPress={() => { void hapticLight(); setCreating(true); }} style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }}>
-          <IconPlus size={18} color={colors.fg} />
+        <PressableScale accessibilityRole="button" accessibilityLabel="New assistant" onPress={() => { void hapticLight(); setCreating(true); }} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
+          <IconPlus size={18} color={colors.fgSecondary} />
         </PressableScale>
       </View>
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 18, paddingBottom: 120 }} keyboardShouldPersistTaps="handled">
-        {pinned.length ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 18, paddingBottom: 18 }}>
-            {pinned.map((row) => (
-              <PressableScale key={row.agent.id} accessibilityRole="button" accessibilityLabel={agentLabel(row.agent)} onPress={() => void openChat(row.agent.id, row.threadId)} style={{ width: 84, alignItems: "center", gap: 8 }}>
-                <View>
-                  <ShapeAvatar name={agentLabel(row.agent)} shape={shapeFor(row.index)} size={68} />
-                  {row.index === 0 ? (
-                    <View style={{ position: "absolute", right: 0, bottom: 0, width: 12, height: 12, borderRadius: 6, backgroundColor: colors.blueSky, borderWidth: 2, borderColor: colors.bg }} />
-                  ) : null}
-                </View>
-                <T style={[type.metaLabel, { color: colors.fg, textAlign: "center" }]} numberOfLines={1}>
-                  {agentLabel(row.agent)}
-                </T>
-              </PressableScale>
-            ))}
-          </ScrollView>
-        ) : null}
-        <View style={{ gap: 4 }}>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+        <T style={{ fontSize: 32, lineHeight: 36, fontWeight: "600", letterSpacing: -0.6, color: colors.fg, paddingHorizontal: 12, paddingTop: 6 }}>Assistants</T>
+        <View style={{ marginTop: 12, marginHorizontal: 8, marginBottom: 8, height: 40, borderRadius: 12, backgroundColor: colors.surfaceButton, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12 }}>
+          <IconSearch size={16} color={colors.muted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search"
+            placeholderTextColor={colors.muted}
+            accessibilityLabel="Search assistants"
+            style={{ flex: 1, color: colors.fg, fontSize: 16 }}
+          />
+        </View>
+        <View style={{ gap: 2, paddingHorizontal: 4 }}>
           {list.chats.map((item) => {
             const unread = threadUnread(item.thread, seen);
             return (
@@ -123,29 +118,17 @@ export default function BotsScreen() {
             </PressableScale>
           ))}
           {empty ? <EmptyNote title="No bots yet" body="When your firm’s host has assistants, they show up here." /> : null}
-          {noMatches ? <EmptyNote title="No matches" body="Nothing in your bots or chats matches that search." /> : null}
+          {noMatches ? <EmptyNote title="No matches" body="Nothing in your assistants matches that search." /> : null}
         </View>
-      </ScrollView>
-      <View style={{ position: "absolute", left: 16, right: 16, bottom: 28, flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <PressableScale accessibilityRole="button" accessibilityLabel="Apps" onPress={() => setAppsOpen(true)} style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }}>
-          <IconGrid size={18} color={colors.fg} />
+        <T style={[type.cardSubcopy, { color: colors.muted, textAlign: "center", marginTop: 18 }]}>Private to your firm · Hidden assistants (0)</T>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Apps, library, and routines" onPress={() => setAppsOpen(true)} style={{ alignSelf: "center", marginTop: 8, padding: 8 }}>
+          <T style={[type.metaLabel, { color: colors.muted }]}>Library, routines, and connected apps</T>
         </PressableScale>
-        <View style={{ flex: 1, height: 48, borderRadius: 24, backgroundColor: colors.surface, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <IconSearch size={16} color={colors.dim} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search"
-            placeholderTextColor={colors.muted}
-            accessibilityLabel="Search bots and chats"
-            style={{ flex: 1, color: colors.fg, fontSize: 16 }}
-          />
-        </View>
-      </View>
+      </ScrollView>
       <Modal visible={creating} transparent animationType="slide" onRequestClose={() => setCreating(false)}>
         <View style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable accessibilityLabel="Close new chat" onPress={() => setCreating(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }} />
-          <View style={{ backgroundColor: "#131316", borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28, maxHeight: "70%" }}>
+          <View style={{ backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28, maxHeight: "70%" }}>
             <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingTop: 8 }}>
               <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={() => setCreating(false)} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
                 <IconClose size={18} color={colors.fg} />
@@ -167,7 +150,7 @@ export default function BotsScreen() {
       <Modal visible={appsOpen} transparent animationType="slide" onRequestClose={() => setAppsOpen(false)}>
         <View style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable accessibilityLabel="Close apps" onPress={() => setAppsOpen(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }} />
-          <View style={{ backgroundColor: "#131316", borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28 }}>
+          <View style={{ backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28 }}>
             <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingTop: 8 }}>
               <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={() => setAppsOpen(false)} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
                 <IconClose size={18} color={colors.fg} />

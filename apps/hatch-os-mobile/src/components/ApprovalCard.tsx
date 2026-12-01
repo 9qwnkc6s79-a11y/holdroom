@@ -20,8 +20,9 @@ function Button({ label, onPress, disabled, primary, flex = 1 }: { label: string
       accessibilityLabel={label}
       style={{
         flex,
-        height: 46,
-        borderRadius: 12,
+        height: 40,
+        paddingHorizontal: 18,
+        borderRadius: 999,
         backgroundColor: primary ? colors.blueButton : colors.denyBg,
         borderWidth: primary ? 0 : 1,
         borderColor: colors.lineStrong,
@@ -122,27 +123,19 @@ export function ApprovalCard({
   return (
     <View
       style={{
-        backgroundColor: colors.surfaceInput,
+        alignSelf: "stretch",
+        backgroundColor: colors.white,
         borderWidth: 1,
         borderColor: colors.lineCard,
-        borderRadius: 16,
-        paddingTop: 15,
+        borderRadius: 22,
+        paddingTop: 16,
         paddingRight: 16,
-        paddingBottom: 15,
-        paddingLeft: 18,
+        paddingBottom: 14,
+        paddingLeft: 16,
       }}
     >
-      <View
-        pointerEvents="none"
-        style={{ position: "absolute", left: 0, top: 14, bottom: 14, width: 2.5, backgroundColor: colors.amber, borderTopRightRadius: 2, borderBottomRightRadius: 2 }}
-      />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.amber }} />
-        <T style={[type.metaLabel, { color: colors.amberSoft, fontWeight: "600" }]}>
-          {pending ? "Needs your approval" : approval.status === "approved" ? "Approved" : "Denied"}
-        </T>
-      </View>
-      <T style={[type.cardHeading, { color: colors.fg, marginTop: 8 }]}>{approval.title}</T>
+      <T style={[type.metaLabel, { color: colors.fg, fontWeight: "600" }]}>Mail</T>
+      <T style={[type.cardHeading, { color: colors.fg, marginTop: 12 }]}>{approval.title}</T>
       {approval.summary ? <T style={[type.cardSubcopy, { color: colors.muted, marginTop: 4 }]}>{approval.summary}</T> : null}
       {approval.inputs?.length ? (
         <View style={{ marginTop: 12, backgroundColor: colors.progressTrack, borderWidth: 1, borderColor: colors.lineProgress, borderRadius: 10, paddingVertical: 9, paddingHorizontal: 11, gap: 6 }}>
@@ -156,12 +149,17 @@ export function ApprovalCard({
           ))}
         </View>
       ) : null}
-      {pending ? (
-        <View style={{ flexDirection: "row", gap: 10, marginTop: 13 }}>
-          <Button label="Deny" onPress={onDeny} disabled={busy} />
-          <Button label="Approve" primary flex={1.25} onPress={() => onApprove()} disabled={busy} />
-        </View>
-      ) : null}
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 14 }}>
+        <T style={[type.cardSubcopy, { color: colors.muted }]}>
+          {pending ? "Needs your approval" : approval.status === "approved" ? "Approved" : "Denied"}
+        </T>
+        {pending ? (
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button label="Deny" onPress={onDeny} disabled={busy} flex={0} />
+            <Button label="Approve" primary flex={0} onPress={() => onApprove()} disabled={busy} />
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }

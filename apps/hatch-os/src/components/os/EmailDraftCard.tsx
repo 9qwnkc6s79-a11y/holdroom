@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { IconMail } from "@/components/os/Icons";
 import type { EmailDraftCard as EmailDraftCardType } from "@/lib/types";
 
 interface Props {
@@ -67,9 +68,21 @@ export function EmailDraftCard({ draft, threadId, messageId, onUpdated }: Props)
   return (
     <div className="email-draft-card" role="region" aria-label="Email draft">
       <div className="email-draft-head">
-        <strong>Email draft</strong>
-        {draft.accountEmail ? <span className="email-draft-acct">via {draft.accountEmail}</span> : null}
+        <span className="mail-ic"><IconMail /></span>
+        Mail
+        <span className="email-draft-acct">{draft.accountEmail ? `· ${draft.accountEmail}` : "· firm mailbox"}</span>
       </div>
+      <label className="email-draft-field stack" style={{ display: "block", border: 0, paddingTop: 12 }}>
+        <span className="sr" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden" }}>Subject</span>
+        <input
+          type="text"
+          value={subject}
+          disabled={!editable || Boolean(busy)}
+          placeholder="Subject"
+          onChange={(event) => setSubject(event.target.value)}
+          style={{ fontSize: 17, fontWeight: 600, color: "var(--ink)" }}
+        />
+      </label>
       <label className="email-draft-field">
         <span>To</span>
         <input
@@ -80,20 +93,10 @@ export function EmailDraftCard({ draft, threadId, messageId, onUpdated }: Props)
           onChange={(event) => setTo(event.target.value)}
         />
       </label>
-      <label className="email-draft-field">
-        <span>Subject</span>
-        <input
-          type="text"
-          value={subject}
-          disabled={!editable || Boolean(busy)}
-          placeholder="Subject"
-          onChange={(event) => setSubject(event.target.value)}
-        />
-      </label>
-      <label className="email-draft-field">
-        <span>Message</span>
+      <label className="email-draft-field stack" style={{ display: "block", border: 0 }}>
+        <span className="sr" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden" }}>Message</span>
         <textarea
-          rows={6}
+          rows={4}
           value={body}
           disabled={!editable || Boolean(busy)}
           onChange={(event) => setBody(event.target.value)}
@@ -110,15 +113,18 @@ export function EmailDraftCard({ draft, threadId, messageId, onUpdated }: Props)
       ) : null}
       {editable ? (
         <div className="email-draft-actions">
-          <button type="button" disabled={Boolean(busy) || !to.trim() || !body.trim()} onClick={() => void act("send")}>
-            {busy === "send" ? "Sending…" : "Send"}
-          </button>
-          <button type="button" className="ghost" disabled={Boolean(busy) || !body.trim()} onClick={() => void act("save_draft")}>
-            {busy === "save_draft" ? "Saving…" : "Save as Gmail draft"}
-          </button>
-          <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => void act("discard")}>
-            {busy === "discard" ? "Discarding…" : "Discard"}
-          </button>
+          <span className="need">Needs your approval</span>
+          <div className="btns" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="ghost" disabled={Boolean(busy) || !body.trim()} onClick={() => void act("save_draft")}>
+              {busy === "save_draft" ? "Saving…" : "Save draft"}
+            </button>
+            <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => void act("discard")}>
+              {busy === "discard" ? "Discarding…" : "Deny"}
+            </button>
+            <button type="button" disabled={Boolean(busy) || !to.trim() || !body.trim()} onClick={() => void act("send")}>
+              {busy === "send" ? "Sending…" : "Approve"}
+            </button>
+          </div>
         </div>
       ) : (
         <p className="email-draft-status">

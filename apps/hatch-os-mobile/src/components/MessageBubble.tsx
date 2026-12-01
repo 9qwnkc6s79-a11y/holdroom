@@ -95,9 +95,7 @@ export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRe
             alignSelf: user ? "flex-end" : "flex-start",
             maxWidth: "85%",
             backgroundColor: user ? colors.blueButton : colors.assistantBubble,
-            borderRadius: 18,
-            borderBottomRightRadius: user ? 6 : 18,
-            borderBottomLeftRadius: user ? 18 : 6,
+            borderRadius: 20,
             paddingVertical: 11,
             paddingHorizontal: 14,
           }}

@@ -86,6 +86,10 @@ export function IconGrid(props: IconProps) {
   return <Glyph {...props} d="M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z" />;
 }
 
+export function IconMonitor(props: IconProps) {
+  return <Glyph {...props} d="M4 6 H20 V15 H4 Z M9 19 H15 M12 15 V19" />;
+}
+
 export function IconDots({ size = 16, color = "#8E8E98" }: IconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
