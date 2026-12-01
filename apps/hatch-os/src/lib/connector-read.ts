@@ -138,8 +138,30 @@ export function extractGmailPayload(payload: GmailMimePart | undefined): {
   }
 
   walk(payload);
-  const body = (plain.length ? plain.join("\n\n") : html.join("\n\n")).trim();
+  const plainText = plain.join("\n\n").trim();
+  const htmlText = html.join("\n\n").trim();
+  // A thin plain part (Square-style notices) hides details that only the HTML carries.
+  const body = pickRicherBody(plainText, htmlText);
   return { body, attachments: [...new Set(attachments)] };
+}
+
+/** Plain text, plus the HTML text when the plain part is a thin stub that leaves details out. */
+export function pickRicherBody(plainText: string, htmlText: string): string {
+  const plain = plainText.trim();
+  const html = htmlText.trim();
+  if (!plain) return html;
+  if (!html || plain.length >= 600) return plain;
+  const plainWords = new Set(plain.toLowerCase().match(/[a-z0-9$#.]+/g) || []);
+  const extra = (html.toLowerCase().match(/[a-z0-9$#.]+/g) || []).filter((w) => !plainWords.has(w));
+  return new Set(extra).size >= 4 ? `${plain}\n\n${html}` : plain;
+}
+
+function previewLine(snippet: string | undefined, body: string): string[] {
+  const snip = stripHtmlToText(String(snippet || "")).trim();
+  if (snip.length < 20) return [];
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9$#.]+/g, " ").trim();
+  const head = norm(snip).slice(0, 60);
+  return head && !norm(body).includes(head) ? [`Preview: ${snip}`] : [];
 }
 
 function headerValue(headers: GmailHeader[] | undefined, name: string): string {
@@ -184,6 +206,7 @@ export function formatGmailThread(
       ...(to ? [`To: ${to}`] : []),
       ...(cc ? [`Cc: ${cc}`] : []),
       ...(extracted.attachments.length ? [`Attachments: ${extracted.attachments.join(", ")}`] : []),
+      ...previewLine(msg.snippet, body),
       body,
     ];
     const block = lines.join("\n");

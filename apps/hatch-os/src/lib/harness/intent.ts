@@ -57,7 +57,7 @@ const STOP = new Set(
     "hey hi hello yo ok okay so then also again now today yesterday tomorrow tmrw tmr week month year last next this past new " +
     "current present existing ongoing active follow following followup up waiting left remaining submit submitted submission submitting register registered decide decided decision according " +
     "send sent sending say said saying draft reply respond write wrote tell told ask asked w re regarding wrt " +
-    "pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
+    "doing done one ones lately recently pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
   ).split(/\s+/),
 );
 
@@ -211,12 +211,25 @@ export function analyzeIntent(
     !workSignal &&
     (/^(?:lol|haha|lmao|lmfao|wtf|bruh|bro|wait|yo)\b/i.test(lower) ||
       /^(?:what(?:'s| is)(?: a| an| the)?|who(?:'s| is)|why(?: is| are)?|how(?: does| do| to)?)\b/.test(lower));
+  const aboutHatchSettings =
+    (
+      /\b(?:my|your|the|hatch)?\s*settings\b/.test(lower) ||
+      /\bmodel\s+(?:and\s+)?ethics\b/.test(lower) ||
+      /\b(?:which|what) model(?:\s+(?:am i|are you|is hatch|are we|do i|do we)|\s+using)\b/.test(lower) ||
+      /\bconnected apps?\b/.test(lower) ||
+      /\b(?:my|the|saved) routines?\b/.test(lower)
+    ) &&
+    !mentionsSource &&
+    entities.length === 0;
   const general =
     mathExpr ||
     generalAdvice ||
     casualGreeting ||
     casualQuestion ||
+    aboutHatchSettings ||
+    /\b(?:article|news story|headline|post)\b[\s\S]{0,80}\b(?:fake|real|legit|true|hoax)\b/i.test(raw) ||
     /\b(haiku|poem|limerick|joke|song|story|riddle|translate|definition|define|synonym|explain (how|what|why)|what is an? |who was|capital of)\b|\d+(\.\d+)?\s*%\s*of\s*\d|^[\d\s+\-*\/x%().,=?]+$|\b(hi|hello|hey|thanks|thank you)\W*$/i.test(raw);
+  if (aboutHatchSettings) kind = "chat";
   if (kind === "chat" && !general && tokens.length && (hasMail || hasFiles)) kind = "find";
   if (kind === "chat" && !mathExpr && (entities.length || mentionsSource) && tokens.length) kind = entities.some((e) => e.kind === "project") ? "status_brief" : "find";
 
@@ -270,6 +283,10 @@ export function analyzeIntent(
   const broad = [...new Set([...strong.slice(0, 3), ...strong.flatMap((t) => SYNONYMS[t] || []).slice(0, 2), ...extras.slice(0, 2), ...topic.filter((t) => WEAK.has(t)).flatMap((t) => SYNONYMS[t] || []).slice(0, 1)])];
   if (broad.length > 1) queries.push(broad.join(" OR "));
   else if (broad.length === 1) queries.push(broad[0]);
+  // A bare "sign" ("sign stuff where are we") means signage; as a verb it matches every "please sign the agreement".
+  if (terms.length && terms.every((t) => t === "sign" || t === "signs")) {
+    queries.unshift(`signage OR "monument sign" OR "sign permit" OR "sign code" OR "sign quote"`);
+  }
   const topicQuery = topic.length && topic.length < terms.length ? topic.slice(0, 4).join(" ") : broad.length > 1 ? broad.join(" OR ") : undefined;
   if (kind === "draft_reply") {
     const person = entities.find((e) => e.kind === "person" && e.email);
@@ -336,4 +353,70 @@ export function analyzeIntent(
   }
 
   return { kind, needsTools, sources, dateRange, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+}
+
+/** Words in a calendar ask that describe the time window or availability, not an event's title. */
+export const CALENDAR_FILLER =
+  /\b(?:am|i|do|we|have|anything|any|free|busy|available|availability|open|booked|slot|slots|time|morning|afternoon|evening|night|tonight|noon|lunch ?time|day|days|weekend|weekday|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}(?:st|nd|rd|th)?|on|for|the|at|in|this|next|coming|whats|what's|what|is|my|me|cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|week)\b/gi;
+
+/** True when every search word only names a time window or availability ("am i free friday afternoon"). */
+export function isAvailabilityOnly(words: string[] | string): boolean {
+  const text = Array.isArray(words) ? words.join(" ") : words;
+  return !text.replace(CALENDAR_FILLER, " ").replace(/[^a-z0-9]+/gi, " ").trim();
+}
+
+// "in order to" is not a purchase. "board order" / "the order" / "order #12" is.
+const ORDER_TOPIC = /\b(?:orders|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase orders?|p\.o\.s?|(?<!in\s)order(?!\s+to\b))\b/i;
+const ORDER_STANDING = /\b(?:status|updates?|where|latest|news|progress|recap|brief|any|ship(?:ped|s|ment|ping)?|deliver(?:y|ed|ies)?|placed|installed|complete[d]?|what about|how about)\b/i;
+
+/**
+ * A status/update/shipping question about an order, invoice, or shipment
+ * ("any update on the drive thru menu board order"), not a design or calendar lookup.
+ */
+export function isOrderStatusAsk(query: string, kind?: IntentKind): boolean {
+  const q = String(query || "");
+  if (kind === "draft_reply" || kind === "remember" || kind === "chat" || kind === "schedule") return false;
+  if (!ORDER_TOPIC.test(q)) return false;
+  if (kind === "status_brief") return true;
+  if (/^(?:and|so|ok|okay)\b/i.test(q.trim())) return true;
+  return ORDER_STANDING.test(q);
+}
+
+// Strong: this sentence is itself an order/invoice/shipping record.
+const STRONG_RECORD = /\b(?:purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|invoice\s*#\s*[A-Z0-9-]+)/i;
+// Weak: the word appears in reviews ("catering invoices", "coffee orders were up") and must sit in the same sentence as the subject.
+const WEAK_RECORD = /\b(?:invoices?|invoiced|(?:has\s+)?shipped|(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order)|delivery\s+(?:confirmation|scheduled|notice|date))\b/i;
+const ORDER_RECORD_NEGATION = /\b(?:no|not|without|never|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|don'?t|do not|doesn'?t|does not|haven'?t|have not|hasn'?t|has not)\b(?:\s+\w+){0,4}\s+(?:an?\s+|the\s+|any\s+|our\s+|my\s+)?(?:purchase\s+order|orders?|invoices?|shipping|shipments?)\b/gi;
+
+const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
+
+function subjectHit(hay: string, subject: string[]): boolean {
+  if (!subject.length) return true;
+  const lower = hay.toLowerCase();
+  return subject.some((term) => new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lower));
+}
+
+/**
+ * True when this text is an order, invoice, or shipping record for the subject.
+ * A Month in Review can mention the menu board in one sentence and "catering invoices"
+ * in another; those do not combine into an order record. A strong marker may use the
+ * document title ("Menu board order confirmation" + "Your order #MB-204 is complete").
+ */
+export function hasOrderRecordText(text: string, subjectTerms: string[] = []): boolean {
+  const raw = String(text || "");
+  const nl = raw.indexOf("\n");
+  const title = nl >= 0 ? raw.slice(0, nl) : "";
+  const body = nl >= 0 ? raw.slice(nl + 1) : raw;
+  const subject = subjectTerms.map((t) => t.toLowerCase()).filter((t) => t.length > 2 && !ORDER_TERM.test(t));
+  const titleHas = subjectHit(title, subject);
+  const sentences = `${title}\n${body}`.split(/(?<=[.!?\n])\s+/);
+  for (const sentence of sentences) {
+    ORDER_RECORD_NEGATION.lastIndex = 0;
+    const cleaned = sentence.replace(ORDER_RECORD_NEGATION, " ");
+    const strong = STRONG_RECORD.test(cleaned);
+    const weak = WEAK_RECORD.test(cleaned);
+    if (!strong && !weak) continue;
+    if (!subject.length || subjectHit(sentence, subject) || (strong && titleHas)) return true;
+  }
+  return false;
 }

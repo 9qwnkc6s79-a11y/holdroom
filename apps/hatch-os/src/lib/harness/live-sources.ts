@@ -6,7 +6,8 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
-import { extractPdfTextLite } from "../connector-read.ts";
+import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
+import { isAvailabilityOnly } from "./intent.ts";
 import { listConnectors, refreshAccess, refreshAccessStatus, runConnectorTool } from "../connectors.ts";
 import { searchLibraryPassages } from "../library-passages.ts";
 import { retrieveFirm } from "../store.ts";
@@ -63,8 +64,25 @@ export function gmailBody(part: GmailPart | undefined): { text: string; attachme
     (p.parts || []).forEach(walk);
   };
   walk(part);
-  const text = plain.length ? plain.join("\n") : htmlToText(html.join("\n"));
-  return { text: text.trim(), attachments };
+  const plainText = plain.join("\n").trim();
+  const htmlText = html.length ? htmlToText(html.join("\n")) : "";
+  // Square-style notices put details (e.g. which store an invoice is for) only in the HTML part.
+  return { text: pickRicherBody(plainText, htmlText), attachments };
+}
+
+export { pickRicherBody };
+
+function normalizeForMatch(text: string): string {
+  return text.toLowerCase().replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/[^a-z0-9$#.]+/g, " ").trim();
+}
+
+/** Gmail's snippet sometimes holds details the body lacks; add it as a preview line when it is not already in the body. */
+export function snippetLine(snippet: string | undefined, body: string): string {
+  const snip = htmlToText(String(snippet || "")).trim();
+  if (snip.length < 20) return "";
+  const head = normalizeForMatch(snip).slice(0, 60);
+  if (!head || normalizeForMatch(body).includes(head)) return "";
+  return `Preview: ${snip}`;
 }
 
 function header(part: GmailPart | undefined, name: string) {
@@ -212,7 +230,7 @@ async function gmailRead(
     const firstErr = errors[0];
     return { ok: false, text: "", error: firstErr?.message, timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
   }
-  const threadRes = await getJsonResult<{ messages?: { internalDate?: string; payload?: GmailPart }[] }>(
+  const threadRes = await getJsonResult<{ messages?: { internalDate?: string; snippet?: string; payload?: GmailPart }[] }>(
     `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(match[2])}?format=full`,
     account.accessToken,
   );
@@ -229,10 +247,11 @@ async function gmailRead(
       `To: ${header(message.payload, "To")}`,
       `Date: ${date}`,
       body.attachments.length ? `Attachments: ${body.attachments.join(", ")}` : "",
+      snippetLine(message.snippet, body.text),
       "",
       body.text.slice(0, 6000),
     ]
-      .filter((line, i) => line || i === 4)
+      .filter((line, i) => line || i === 5)
       .join("\n");
   });
   const first = thread.messages[0];
@@ -385,19 +404,33 @@ type CalendarEventItem = {
   description?: string;
   htmlLink?: string;
   start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
   attendees?: { email?: string; displayName?: string }[];
   location?: string;
 };
 
-function formatCalendarHit(item: CalendarEventItem): Hit {
+/** "13:00" from an ISO stamp, plus "1:00 PM" so the claim check matches either way the model writes it. */
+function clock(iso: string): { h24: string; h12: string } | null {
+  const m = /T(\d{2}):(\d{2})/.exec(iso);
+  if (!m) return null;
+  const h = Number(m[1]);
+  return { h24: `${m[1]}:${m[2]}`, h12: `${h % 12 || 12}:${m[2]} ${h < 12 ? "AM" : "PM"}` };
+}
+
+export function formatCalendarHit(item: CalendarEventItem): Hit {
   const start = item.start?.dateTime || item.start?.date || "";
+  const end = item.end?.dateTime || "";
   const who = (item.attendees || []).map((a) => a.displayName || a.email).filter(Boolean).slice(0, 4).join(", ");
+  const s = clock(start);
+  const e = clock(end);
+  // Include the end time: answers like "1:00–1:30 PM" were stripped as invented because only the start was in evidence.
+  const when = s ? `${start.slice(0, 10)} ${s.h24}${e ? `–${e.h24}` : ""} (${s.h12}${e ? `–${e.h12}` : ""})` : `${start.slice(0, 10)} (all day)`;
   return {
     title: item.summary || "Untitled",
     ref: item.id,
     date: start,
     url: item.htmlLink,
-    body: `${start.replace("T", " ").slice(0, 16)} — ${item.summary || "Untitled"}${item.location ? ` @ ${item.location}` : ""}${who ? ` (with ${who})` : ""}`,
+    body: `${when} — ${item.summary || "Untitled"}${item.location ? ` @ ${item.location}` : ""}${who ? ` (with ${who})` : ""}`,
   };
 }
 
@@ -413,10 +446,14 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
   }
   const timeMin = range ? new Date(`${range.from}T00:00:00-06:00`).toISOString() : new Date().toISOString();
   const timeMax = range ? new Date(`${range.to}T23:59:59-06:00`).toISOString() : new Date(Date.now() + 14 * 86400000).toISOString();
-  const cleanQuery = query
-    .replace(/\b(cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|this week|next week)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  // "free friday afternoon" names a window, not an event: list the whole window instead of
+  // filtering events by those words (which hid a 1 PM interview and led to "you look free").
+  const cleanQuery = isAvailabilityOnly(query.replace(/["()]/g, " ").replace(/\bOR\b/g, " "))
+    ? ""
+    : query
+        .replace(/\b(cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|this week|next week)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
 
   const perAccount = await Promise.all(
     usable.map(async (account) => {

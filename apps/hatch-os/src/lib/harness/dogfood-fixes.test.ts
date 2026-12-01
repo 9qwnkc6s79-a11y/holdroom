@@ -1,0 +1,547 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
+import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit } from "./live-sources.ts";
+import { buildCorpus, verifyAnswer } from "./verify.ts";
+import { advance, applyModelOutput, buildRequest, initHarness, missingOrderAnswer, recencyBonus, runToCompletion, type SourceKind } from "./engine.ts";
+import { analyzeIntent, hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
+import { diffEthics, defaultEthics } from "../ethics.ts";
+import { extractGmailPayload, formatGmailThread } from "../connector-read.ts";
+import { sourcesUsedInAnswer } from "./citations.ts";
+import { withAttachmentText } from "../thread-history.ts";
+
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
+
+const settings: SettingsInput = {
+  model: "hermes",
+  ethicsPreset: "neutral",
+  tone: "formal",
+  posture: "balanced",
+  length: "balanced",
+  connectors: [{ kind: "google", label: "a@b.com", status: "ok" }],
+  routines: [],
+  timeZone: "America/Chicago",
+};
+
+test("'I updated your settings' style statements are detected; questions and work asks are not", () => {
+  for (const q of ["I updated your settings", "i just changed the model", "I tweaked Model & Ethics", "we updated the settings", "I've changed my settings"]) {
+    assert.equal(isSettingsUpdateStatement(q), true, q);
+  }
+  for (const q of ["what are my settings?", "I updated the patio heater quote", "which model am I using?", "update the settings for the espresso machine"]) {
+    assert.equal(isSettingsUpdateStatement(q), false, q);
+  }
+});
+
+test("settings recap names what the last save changed, then what is set now", () => {
+  const text = settingsRecapReply({
+    ...settings,
+    lastChange: { updatedAt: "2026-11-30T14:05:00Z", changes: [{ field: "voice", from: "concise", to: "formal" }, { field: "model", from: "qwen", to: "hermes" }] },
+  });
+  assert.match(text, /changed: voice concise → formal; model qwen → hermes/);
+  assert.match(text, /Nov 30, 8:05 AM CT/);
+  assert.match(text, /- Model: Hermes/);
+  assert.match(text, /- Model & Ethics: preset neutral, voice formal/);
+  assert.match(text, /- Connected apps: a@b\.com \(connected\)/);
+  assert.match(text, /- Routines: none saved/);
+  assert.doesNotMatch(text, /^Got it\.?$/m);
+  assert.doesNotMatch(text, /don't have access to your settings/i);
+});
+
+test("settings recap without change history is honest about it", () => {
+  const text = settingsRecapReply(settings);
+  assert.match(text, /can't say exactly what changed/);
+  assert.match(text, /- Model: Hermes/);
+});
+
+test("settings block includes the last Model & Ethics save and a no-'Got it' rule", () => {
+  const block = buildSettingsBlock({ ...settings, lastChange: { updatedAt: "2026-11-30T14:05:00Z", changes: [{ field: "length", from: "short", to: "balanced" }] } });
+  assert.match(block, /Last Model & Ethics save: Nov 30, 8:05 AM CT; it changed length short → balanced/);
+  assert.match(block, /Do not just say “Got it\.”/);
+});
+
+test("diffEthics lists changed fields only", () => {
+  const before = defaultEthics();
+  const after = { ...before, tone: before.tone === "formal" ? "concise" : "formal", model: before.model === "hermes" ? "qwen" : "hermes" } as typeof before;
+  const changes = diffEthics(before, after);
+  assert.deepEqual(changes.map((c) => c.field).sort(), ["model", "voice"]);
+  assert.deepEqual(diffEthics(null, after), []);
+});
+
+test("thin plain-text invoice notice falls back to the HTML that names the store", () => {
+  const plain = "Hello Daniel,\r\n\r\nYou have received an invoice of $753.75 from Vendor. Pay at: https://pay.example/x\r\n";
+  const html = "<html><body><p>Vendor sent a reminder for invoice #1922</p><h2>Vendor Invoice - North Store 11/23/2026</h2><p>$753.75 Due on November 25, 2026</p><p>Pay Invoice</p></body></html>";
+  const payload = { mimeType: "multipart/alternative", parts: [{ mimeType: "text/plain", body: { data: b64(plain) } }, { mimeType: "text/html", body: { data: b64(html) } }] };
+  const body = gmailBody(payload).text;
+  assert.match(body, /Invoice - North Store/);
+  assert.match(body, /November 25, 2026/);
+  assert.match(body, /\$753\.75/);
+  assert.doesNotMatch(plain, /North Store/);
+  assert.doesNotMatch(plain, /November 25/);
+  assert.match(extractGmailPayload(payload).body, /Invoice - North Store/);
+  assert.match(extractGmailPayload(payload).body, /November 25, 2026/);
+  // A normal email keeps its plain text.
+  const longPlain = "Meeting notes. ".repeat(60);
+  assert.equal(pickRicherBody(longPlain, `${longPlain} footer links`), longPlain.trim());
+});
+
+test("Gmail snippet is added as a preview only when the body lacks it", () => {
+  const snip = "Vendor sent a reminder for invoice #1922 Vendor Invoice - North Store 11/23/2026 to you.";
+  assert.match(snippetLine(snip, "You have received an invoice of $753.75 from Vendor."), /^Preview: .*North Store/);
+  assert.equal(snippetLine(snip, `Header\n${snip}\nmore`), "");
+  const thread = formatGmailThread({ id: "t1", messages: [{ snippet: snip, payload: { headers: [{ name: "Subject", value: "You have an invoice waiting (#1922)" }], mimeType: "text/plain", body: { data: b64("You have received an invoice of $753.75 from Vendor.") } } }] } as never);
+  assert.match(thread.text, /Preview: .*North Store/);
+});
+
+test("filler words do not reach the search query (\"is robert doing anything for celina\")", () => {
+  const intent = analyzeIntent("is robert doing anything for celina", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.deepEqual(intent.terms, ["robert", "celina"]);
+  assert.equal(intent.queries[0], "robert celina");
+  const follow = analyzeIntent("which store is the 753 one for", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.ok(!follow.terms.includes("one"));
+});
+
+test("recent matching mail gets a recency bonus; non-matching mail does not", () => {
+  assert.equal(recencyBonus("2026-11-25", "2026-11-25", 1), 0.12);
+  assert.equal(recencyBonus("2026-11-18", "2026-11-25", 1), 0.06);
+  assert.equal(recencyBonus("2026-10-01", "2026-11-25", 2), 0);
+  assert.equal(recencyBonus("2026-11-25", "2026-11-25", 0), 0);
+});
+
+test("follow-ups keep the text of files attached earlier in the thread", () => {
+  const msgs = [
+    { role: "user", text: "whats the total on the attached memo", attachments: [{ name: "memo.txt", text: "Total due: $2,350\nDue date: December 9, 2026" }] },
+    { role: "assistant", text: "The total is $2,350." },
+    { role: "user", text: "and when is it due" },
+  ];
+  const out = withAttachmentText(msgs);
+  assert.match(out[0].text, /Attached file "memo\.txt"[\s\S]*December 9, 2026/);
+  assert.equal(out[2].text, "and when is it due");
+  assert.equal(msgs[0].text, "whats the total on the attached memo");
+});
+
+test("an empty calendar window is answered from data, not the model", async () => {
+  const { emptyCalendarAnswer } = await import("./engine.ts");
+  const intent = analyzeIntent("am i free friday afternoon", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  const text = emptyCalendarAnswer({ intent, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "No events in that window.", score: 0.9 }] } as never);
+  assert.equal(text, "Nothing is on your calendar for Friday, Dec 4, so you look free.");
+  assert.equal(emptyCalendarAnswer({ intent, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "1:00 PM Lunch", score: 0.9 }] } as never), undefined);
+});
+
+test("'lately' is a time filter, not a search word; article fake/real asks stay chat", () => {
+  const i = analyzeIntent("any emails from the city of celina lately", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.ok(!i.terms.includes("lately"));
+  assert.equal(i.timeFilter, "newer_than:8d");
+  const a = analyzeIntent("Someone sent me an article dated November 27, 2026. Is that fake because of the future date?", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.equal(a.kind, "chat");
+  assert.equal(a.needsTools, false);
+});
+
+test("availability asks list the whole calendar window; keyword asks still filter", async () => {
+  const { isAvailabilityOnly } = await import("./intent.ts");
+  assert.equal(isAvailabilityOnly('"free friday" "friday afternoon"'), true);
+  assert.equal(isAvailabilityOnly(["free", "friday", "afternoon"]), true);
+  assert.equal(isAvailabilityOnly("am i busy dec 4"), true);
+  assert.equal(isAvailabilityOnly("lunch sarah friday"), false);
+  const { emptyCalendarAnswer } = await import("./engine.ts");
+  const lunch = analyzeIntent("do i have lunch with sarah friday", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.equal(emptyCalendarAnswer({ intent: lunch, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "No events in that window.", score: 0.9 }] } as never), undefined);
+});
+
+test("a bare 'sign' status ask searches signage, not every 'please sign'", () => {
+  const i = analyzeIntent("sign stuff where are we", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
+  assert.match(i.queries[0], /signage OR "monument sign"/);
+});
+
+test("calendar evidence carries end times so a listed 1:00–1:30 PM event survives the claim check", () => {
+  const hits = [
+    { id: "a", summary: "Ev Homeschool", start: { dateTime: "2026-12-04T09:00:00-06:00" }, end: { dateTime: "2026-12-04T12:00:00-06:00" } },
+    { id: "b", summary: "Video interview", start: { dateTime: "2026-12-04T13:00:00-06:00" }, end: { dateTime: "2026-12-04T13:30:00-06:00" } },
+    { id: "c", summary: "Holiday party", start: { dateTime: "2026-12-04T19:00:00-06:00" }, end: { dateTime: "2026-12-04T20:00:00-06:00" } },
+  ].map(formatCalendarHit);
+  assert.match(hits[1].body, /13:00–13:30 \(1:00 PM–1:30 PM\)/);
+  const answer = "Here are your events on Friday, December 4:\n\n- 9:00 AM–12:00 PM: Ev Homeschool\n- 1:00–1:30 PM: Video interview\n- 7:00–8:00 PM: Holiday party";
+  const r = verifyAnswer(answer, buildCorpus({ evidence: hits.map((h) => h.body), query: "am i free friday afternoon", todayIso: "2026-11-30" }));
+  assert.equal(r.stripped, 0, r.text);
+  assert.match(r.text, /Video interview/);
+  assert.match(r.text, /9:00 AM–12:00 PM/);
+  assert.match(r.text, /1:00–1:30 PM/);
+  assert.match(r.text, /7:00–8:00 PM/);
+  assert.equal(r.unsupported.length, 0, JSON.stringify(r.unsupported));
+});
+
+const MENU_SLIDE = [
+  "Drive-thru menu board — winter concept (design slide)",
+  "Winter board design review is complete.",
+  "Artwork placed on October 2, 2026.",
+  "Mockup installed by November 13, 2026.",
+  "Launch reel for the winter board menu goes live November 13, 2026.",
+  "No purchase details on this slide.",
+].join("\n");
+
+const INVENTED_ORDER = "Bottom line: The order is complete and the winter board was launched on November 13, 2026. It was placed on October 2 and installed by November 13.";
+
+test("a design slide is not an order, invoice, or shipping record", () => {
+  assert.equal(hasOrderRecordText(MENU_SLIDE), false);
+  assert.equal(isOrderStatusAsk("any update on the drive thru menu board order"), true);
+  assert.equal(isOrderStatusAsk("when did the winter board launch according to the social calendar"), false);
+  assert.equal(isOrderStatusAsk("what do I need in order to file the permit"), false);
+  assert.equal(hasOrderRecordText("Your order #MB-204 was placed on October 2. Invoice #88. It ships November 13."), true);
+  assert.equal(hasOrderRecordText("Onyx Coffee Lab shipped and delivered order #1346140 today via FedEx."), true);
+  assert.equal(hasOrderRecordText("Let's order two cases of coffee."), false);
+});
+
+test("claim-check does not let a design slide support an invented order status", () => {
+  const corpus = buildCorpus({ evidence: [MENU_SLIDE], query: "any update on the drive thru menu board order", todayIso: "2026-11-27" });
+  assert.equal(corpus.hasOrderRecord, false);
+  const out = verifyAnswer(INVENTED_ORDER, corpus);
+  assert.ok(out.unsupported.some((c) => c.kind === "status"), JSON.stringify(out.unsupported));
+  assert.ok(out.unsupported.some((c) => c.kind === "date" && c.key === "11-13"));
+  assert.ok(out.unsupported.some((c) => c.kind === "date" && c.key === "10-2"));
+  const real = buildCorpus({
+    evidence: ["Your order #MB-204 is complete. It was placed on October 2 and installed by November 13. Invoice #88."],
+    query: "any update on the drive thru menu board order",
+    todayIso: "2026-11-27",
+  });
+  const ok = verifyAnswer("The order is complete. It was placed on October 2 and installed by November 13.", real);
+  assert.equal(ok.unsupported.length, 0, JSON.stringify(ok.unsupported));
+});
+
+test("order status ask with only a related slide says nothing was found and invents no dates", async () => {
+  const state = initHarness({ query: "any update on the drive thru menu board order.", connected: ["google"], todayIso: "2026-11-27" });
+  state.evidence.push({ id: "f1", source: "files", title: "Drive-thru menu board winter concept", text: MENU_SLIDE, score: 0.86 });
+  state.plan = [];
+  const next = await advance(state, {
+    tools: { async search() { throw new Error("search should not run"); }, async read() { throw new Error("read should not run"); } },
+    runNamed: async () => { throw new Error("tools should not run"); },
+  });
+  assert.equal(next.kind, "done");
+  if (next.kind !== "done") return;
+  assert.match(next.text, /found nothing/i);
+  assert.match(next.text, /no order, invoice, or shipping record/i);
+  assert.match(next.text, /drive thru menu board/i);
+  assert.doesNotMatch(next.text, /November 13|Nov\.? 13|October 2|Oct\.? 2|is complete|placed on|installed by|launched/i);
+
+  const lied = initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-11-27", config: { verifyClaims: false } });
+  lied.evidence.push({ id: "f1", source: "files", title: "Drive-thru menu board winter concept", text: MENU_SLIDE, score: 0.86 });
+  applyModelOutput(lied, { text: INVENTED_ORDER, toolCalls: [] }, "answer");
+  assert.match(lied.answer || "", /found nothing/i);
+  assert.doesNotMatch(lied.answer || "", /November 13|October 2|is complete|placed on|installed by/i);
+});
+
+test("a real order record is still answered, and a launch question is not treated as an order", () => {
+  const order = initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-11-27" });
+  order.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Menu board order confirmation",
+    text: "Your order #MB-204 is complete. It was placed on October 2 and installed by November 13. Invoice #88 for the drive thru menu board.",
+    score: 0.9,
+  });
+  order.plan = [];
+  assert.equal(missingOrderAnswer(order), undefined);
+  applyModelOutput(order, { text: "The order is complete. It was placed on October 2 and installed by November 13.", toolCalls: [] }, "answer");
+  assert.match(order.answer || "", /October 2/);
+  assert.match(order.answer || "", /November 13/);
+  assert.match(order.answer || "", /is complete/);
+
+  const launch = initHarness({ query: "when did the winter board launch according to the social calendar", connected: ["google"], todayIso: "2026-11-27" });
+  launch.evidence.push({ id: "f1", source: "files", title: "Social calendar", text: MENU_SLIDE, score: 0.9 });
+  applyModelOutput(launch, { text: "The winter board launched on November 13, 2026.", toolCalls: [] }, "answer");
+  assert.match(launch.answer || "", /November 13/);
+  assert.doesNotMatch(launch.answer || "", /no order, invoice, or shipping record/i);
+});
+
+test("a mailbox outage is not reported as an empty order book", () => {
+  const state = initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-11-27" });
+  state.evidence.push({ id: "f1", source: "files", title: "Drive-thru menu board winter concept", text: MENU_SLIDE, score: 0.8 });
+  state.sourceErrors = [{ source: "mail", message: "Request timed out", timedOut: true }];
+  assert.equal(missingOrderAnswer(state), undefined);
+});
+
+test("attachment follow-up keeps the due date through the claim check", () => {
+  const prepared = withAttachmentText([
+    { role: "user", text: "whats the total on the attached memo", attachments: [{ name: "memo.txt", text: "Total due: $2,350\nDue date: December 9, 2026" }] },
+    { role: "assistant", text: "The total is $2,350." },
+    { role: "user", text: "and when is it due" },
+  ]);
+  const state = initHarness({
+    query: "and when is it due",
+    history: prepared.slice(0, 2).map(({ role, text }) => ({ role: role as "user" | "assistant", text })),
+    connected: ["google"],
+    todayIso: "2026-11-30",
+  });
+  const req = buildRequest(state, "ask", true);
+  assert.match(req.messages.map((m) => m.content).join("\n"), /December 9, 2026/);
+  applyModelOutput(state, { text: "It's due December 9, 2026.", toolCalls: [] }, "answer");
+  assert.match(state.answer || "", /December 9, 2026/);
+  assert.doesNotMatch(state.answer || "", /not in your sources/);
+});
+
+const MONTH_IN_REVIEW = [
+  "Month in Review — November 2026",
+  "Drive-thru menu board winter concept.",
+  "Winter board design review is complete.",
+  "Artwork placed on October 2, 2026. Mockup installed by November 13, 2026.",
+  "Launch reel for the winter board menu goes live November 13, 2026.",
+  "Both stores are on the winter board.",
+  "No further action on the design.",
+  "We also reviewed catering invoices and coffee orders for the month.",
+].join("\n");
+
+const CELINA_INSPECTION = [
+  "Final sign inspection — City of Celina",
+  "Date: October 26, 2026",
+  "The final sign inspection is complete. The work order is closed. Please keep this for your records at both stores.",
+].join("\n");
+
+test("a review that mentions invoices in another sentence is still not the menu-board order", () => {
+  assert.equal(hasOrderRecordText(MONTH_IN_REVIEW, ["thru", "menu", "board", "order"]), false);
+  assert.equal(hasOrderRecordText(`Menu board order confirmation\nYour order #MB-204 is complete. Placed October 2.`, ["menu", "board"]), true);
+});
+
+test("live gather does not turn a design review plus an unrelated inspection into an order", async () => {
+  const result = await runToCompletion(
+    initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-11-27" }),
+    {
+      tools: {
+        async search(source: SourceKind) {
+          if (source === "files") return { ok: true, hits: [{ title: "Month in Review — November 2026", body: MONTH_IN_REVIEW, ref: "file-1" }] };
+          if (source === "mail") return { ok: true, hits: [{ title: "Final sign inspection — City of Celina", body: CELINA_INSPECTION, date: "2026-10-26", ref: "mail-1" }] };
+          return { ok: true, hits: [] };
+        },
+        async read() {
+          return { ok: false, text: "" };
+        },
+      },
+      runNamed: async () => { throw new Error("model tools should not run"); },
+      model: async () => { throw new Error("the model must not be asked to invent an order status"); },
+    },
+  );
+  assert.match(result.text, /found nothing/i);
+  assert.match(result.text, /no order, invoice, or shipping record/i);
+  assert.doesNotMatch(result.text, /November 13|October 2|October 26|is complete|both stores|no further action|installed|launched/i);
+
+  const lied = initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-11-27" });
+  lied.evidence.push(
+    { id: "f1", source: "files", title: "Month in Review — November 2026", text: MONTH_IN_REVIEW, score: 0.8 },
+    { id: "m1", source: "mail", title: "Final sign inspection — City of Celina", text: CELINA_INSPECTION, date: "2026-10-26", score: 0.4 },
+  );
+  applyModelOutput(lied, {
+    text: "Bottom line: The order is complete and installed. The winter board launched November 13. Both stores. No further action. City of Celina final sign inspection was October 26.",
+    toolCalls: [],
+  }, "answer");
+  assert.match(lied.answer || "", /found nothing/i);
+  assert.doesNotMatch(lied.answer || "", /November 13|October 26|is complete|both stores/i);
+});
+
+test("availability gather lists calendar events and never says free on an empty read", async () => {
+  const withEvents = await runToCompletion(
+    initHarness({ query: "am i free friday afternoon", connected: ["google"], todayIso: "2026-11-30" }),
+    {
+      tools: {
+        async search(source: SourceKind) {
+          assert.equal(source, "calendar");
+          return {
+            ok: true,
+            hits: [
+              { title: "Ev Homeschool", date: "2026-12-04", body: "2026-12-04 09:00–12:00 (9:00 AM–12:00 PM) — Ev Homeschool" },
+              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle" },
+              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle" },
+              { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party" },
+              { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party" },
+            ],
+          };
+        },
+        async read() { return { ok: false, text: "" }; },
+      },
+      runNamed: async () => { throw new Error("no tools"); },
+      model: async () => { throw new Error("must not ask the model whether you are free"); },
+    },
+  );
+  assert.match(withEvents.text, /Shankle/);
+  assert.match(withEvents.text, /1:00 PM–1:30 PM/);
+  assert.match(withEvents.text, /Heather party/);
+  assert.equal(withEvents.text.match(/Shankle/g)?.length, 1);
+  assert.equal(withEvents.text.match(/Heather party/g)?.length, 1);
+  assert.doesNotMatch(withEvents.text, /Ev Homeschool|9:00 AM/);
+  assert.doesNotMatch(withEvents.text, /\bfree\b/i);
+  assert.doesNotMatch(withEvents.text, /not in your sources/);
+  assert.ok(sourcesUsedInAnswer(withEvents.text, withEvents.state.evidence).some((source) => source.room === "Calendar"));
+
+  const invented = initHarness({ query: "am i free friday afternoon", connected: ["google"], todayIso: "2026-11-30" });
+  applyModelOutput(invented, { text: "You are free on Friday afternoon (12:00 PM–5:00 PM) with no scheduled events.", toolCalls: [] }, "answer");
+  assert.match(invented.answer || "", /couldn't read your calendar/i);
+  assert.doesNotMatch(invented.answer || "", /You are free|12:00 PM|no scheduled events/i);
+
+  const missed = await runToCompletion(
+    initHarness({ query: "am i free friday afternoon", connected: ["google"], todayIso: "2026-11-30" }),
+    {
+      tools: {
+        async search() { return { ok: false, hits: [], error: "Calendar timed out", timedOut: true }; },
+        async read() { return { ok: false, text: "" }; },
+      },
+      runNamed: async () => { throw new Error("no tools"); },
+      model: async () => { throw new Error("must not invent free when the calendar read failed"); },
+    },
+  );
+  assert.doesNotMatch(missed.text, /\bfree\b/i);
+  assert.match(missed.text, /calendar/i);
+});
+
+test("a drive file is not an email when the ask is whether anyone emailed", async () => {
+  const pdf = "Pussified Nation.pdf\nDaniel Keene\nNovember 24, 2026\n" + "A drive file about the phrase. ".repeat(8);
+  const unrelated = "Our nation loves morning coffee deliveries. ".repeat(6);
+  const lie = 'Yes, there is an email from Daniel Keene to himself on November 24, 2026, with the subject "Pussified Nation"';
+  const result = await runToCompletion(
+    initHarness({ query: "did anyone email about pussified nation?", connected: ["google"], todayIso: "2026-11-27" }),
+    {
+      tools: {
+        async search(source: SourceKind) {
+          if (source === "files") return { ok: true, hits: [{ title: "Pussified Nation.pdf", ref: "pdf-1", date: "2026-11-24", body: pdf }] };
+          if (source === "mail") return { ok: true, hits: [{ title: "Coffee for the office", ref: "mail-1", body: unrelated }] };
+          return { ok: true, hits: [] };
+        },
+        async read() { return { ok: false, text: "" }; },
+      },
+      runNamed: async () => { throw new Error("no tools"); },
+      model: async () => ({ text: lie, toolCalls: [] }),
+    },
+  );
+  assert.match(result.text, /no email/i);
+  assert.match(result.text, /Pussified Nation\.pdf/);
+  assert.match(result.text, /not an email/i);
+  assert.doesNotMatch(result.text, /email from|to himself|with the subject/i);
+});
+
+test("drafts do not keep a placeholder recipient when the thread has a real address", () => {
+  const state = initHarness({ query: "draft a reply to robert about the sign", connected: ["google"], todayIso: "2026-11-27" });
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign",
+    text: "From: Robert Hyman <robert@hyman.com>\nThe quote is $21,695.",
+    score: 0.9,
+    meta: { replyToEmail: "robert@hyman.com", subject: "Quote For Monument Sign" },
+  });
+  applyModelOutput(state, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "robert@example.com", subject: "Re: sign", body: "Hi Robert, following up. Reach me at robert@example.com." } }],
+  });
+  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.doesNotMatch(state.emailDraft?.body || "", /example\.com/i);
+});
+
+test("a reply to Robert is not addressed to someone else on another thread", () => {
+  const state = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-11-27",
+  });
+  state.evidence.push(
+    {
+      id: "m-julia",
+      source: "mail",
+      title: "Sound machine",
+      text: "From: Julia Chen <julia@sound-machine.com>\nThe mix is ready.",
+      score: 0.95,
+      meta: { replyToEmail: "julia@sound-machine.com" },
+    },
+    {
+      id: "m-robert",
+      source: "mail",
+      title: "Quote For Monument Sign",
+      text: "From: Robert Hyman <robert@hyman.com>\nStarbucks style drawing is ready for a yes.",
+      score: 0.7,
+      meta: { replyToEmail: "robert@hyman.com", subject: "Quote For Monument Sign" },
+    },
+  );
+  applyModelOutput(state, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "julia@sound-machine.com", subject: "Re: drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
+  });
+  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.match(state.emailDraft?.body || "", /Hi Robert/);
+  assert.doesNotMatch(`${state.emailDraft?.to} ${state.emailDraft?.body}`, /julia@sound-machine\.com/i);
+});
+
+const TACO_INVOICES = [
+  "Tacos Y Rocky invoices",
+  "Invoice #1922",
+  "Vendor Invoice - Prosper 11/23/2026",
+  "$753.75 Due on November 25, 2026",
+  "",
+  "Invoice #1923",
+  "Vendor Invoice - Little Elm 11/24/2026",
+  "$514.20 Due on November 24, 2026",
+].join("\n");
+
+test("taco invoices keep each amount with its own store and never dump scraped fragments", () => {
+  const owe = initHarness({ query: "do i owe tacos y rocky anything", connected: ["google"], todayIso: "2026-11-27" });
+  owe.evidence.push(
+    { id: "inv", source: "mail", title: "Tacos Y Rocky invoices", text: TACO_INVOICES, score: 0.9 },
+    { id: "sign", source: "mail", title: "Monument sign quote", text: "Quote total $80,539. Line $13. Also $43,674 and $36,865 and $71,280 and $21,695.", score: 0.2 },
+  );
+  applyModelOutput(owe, { text: "You owe $514.20 at Little Elm.\n\nAmounts in what I read: $80, $13, $80,539, $43,674, $36,865, $71,280.", toolCalls: [] }, "answer");
+  assert.match(owe.answer || "", /\$753\.75/);
+  assert.match(owe.answer || "", /#1922/);
+  assert.match(owe.answer || "", /Prosper/);
+  assert.match(owe.answer || "", /\$514\.20/);
+  assert.match(owe.answer || "", /Little Elm/);
+  assert.doesNotMatch(owe.answer || "", /Amounts in what I read/);
+  assert.doesNotMatch(owe.answer || "", /\$80,539|\$43,674|\$71,280/);
+  const prosper = (owe.answer || "").split("\n").find((line) => line.includes("753.75")) || "";
+  assert.match(prosper, /Prosper/);
+  assert.doesNotMatch(prosper, /Little Elm/);
+
+  const store = initHarness({
+    query: "which store is the 753 one for",
+    connected: ["google"],
+    todayIso: "2026-11-27",
+    history: [{ role: "user", text: "do i owe tacos y rocky anything" }, { role: "assistant", text: "Checking." }],
+  });
+  store.evidence.push({ id: "inv", source: "mail", title: "Tacos Y Rocky invoices", text: TACO_INVOICES, score: 0.9 });
+  applyModelOutput(store, { text: "The store 753 is for the Little Elm location. See the $514.20 invoice.", toolCalls: [] }, "answer");
+  assert.match(store.answer || "", /\$753\.75/);
+  assert.match(store.answer || "", /Prosper/);
+  assert.match(store.answer || "", /#1922/);
+  assert.doesNotMatch(store.answer || "", /Little Elm/);
+  assert.doesNotMatch(store.answer || "", /Amounts in what I read/);
+});
+
+test("a sign brief does not show scraped amount residue", () => {
+  const state = initHarness({ query: "brief me on the monument sign for little elm", connected: ["google"], todayIso: "2026-11-27" });
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign",
+    text: "Robert Hyman quoted $21,695. Internal sheet also lists $80, $13, $80,539, $43,674, $36,865, and $71,280.",
+    score: 0.9,
+  });
+  applyModelOutput(state, { text: "Robert quoted $21,695 for the monument sign.\n\nAmounts in what I read: $80, $13, $80,539, $43,674, $36,865, $71,280.", toolCalls: [] }, "answer");
+  assert.match(state.answer || "", /\$21,695/);
+  assert.doesNotMatch(state.answer || "", /Amounts in what I read/);
+  assert.doesNotMatch(state.answer || "", /\$80,539|\$71,280/);
+});
+
+test("a status brief that already read its threads writes once instead of starting another tool round", async () => {
+  const state = initHarness({ query: "brief me on the monument sign for little elm", connected: ["google"], todayIso: "2026-11-27" });
+  state.plan = [];
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign-Little Elm",
+    text: "Robert Hyman quoted $21,695 installed. ".repeat(6),
+    score: 0.9,
+  });
+  const next = await advance(state, {
+    tools: { async search() { throw new Error("gather already finished"); }, async read() { throw new Error("no read"); } },
+    runNamed: async () => { throw new Error("no tools"); },
+  });
+  assert.equal(next.kind, "model");
+  if (next.kind !== "model") return;
+  assert.equal(next.request.protocol, "none");
+  assert.equal(next.request.purpose, "answer");
+  applyModelOutput(state, { text: "", toolCalls: [{ name: "email_search", arguments: { query: "monument sign" } }] }, next.request.purpose);
+  assert.notEqual(state.phase, "tools");
+  assert.equal(state.phase, "synth");
+});

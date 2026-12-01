@@ -8,6 +8,7 @@
  * Deterministic, no model call, no network. Used by the harness (live) and the
  * eval / persona QA graders.
  */
+import { hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
 
 export type ClaimKind = "phone" | "quote" | "money" | "percent" | "date" | "time" | "id" | "number" | "attachment" | "relative_time" | "status";
 
@@ -106,9 +107,11 @@ export interface Corpus {
   dates: Set<string>;
   times: Set<string>;
   query: string;
+  /** Evidence (not the question) contains an order, invoice, or shipping record. */
+  hasOrderRecord: boolean;
 }
 
-export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string }): Corpus {
+export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string; terms?: string[] }): Corpus {
   const all = [...parts.evidence, parts.query, ...(parts.extra || []), parts.today || "", parts.todayIso || ""].join("\n");
   const numbers = new Set<number>();
   for (const m of all.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\d+(?:\.\d+)?/g)) {
@@ -128,7 +131,31 @@ export function buildCorpus(parts: { evidence: string[]; query: string; extra?: 
   const money: number[] = [];
   for (const m of all.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\$\s?(\d+(?:\.\d+)?)/g)) money.push(Math.round(Number(m[1]) * 100) / 100);
   const norm = normText(all);
-  return { norm: ` ${norm} `, words: norm.split(" "), digits: all.replace(/\D+/g, " "), money: [...new Set(money)].slice(0, 80), numbers, dates, times: timeKeys(all), query: parts.query.toLowerCase(), todayIso: parts.todayIso };
+  return {
+    norm: ` ${norm} `,
+    words: norm.split(" "),
+    digits: all.replace(/\D+/g, " "),
+    money: [...new Set(money)].slice(0, 80),
+    numbers,
+    dates,
+    times: timeKeys(all),
+    query: parts.query.toLowerCase(),
+    todayIso: parts.todayIso,
+    // Per document, and only a sentence that is itself a record for this subject.
+    // Joining every file into one blob let "catering invoices" license a menu-board date.
+    hasOrderRecord: parts.evidence.some((block) => hasOrderRecordText(block, parts.terms || [])),
+  };
+}
+
+/** Today / tomorrow / yesterday. A date that merely appears on a related slide is not one of these. */
+function relativeDay(key: string, todayIso?: string): boolean {
+  if (!todayIso || !/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return false;
+  const base = new Date(`${todayIso}T12:00:00Z`);
+  for (const delta of [-1, 0, 1]) {
+    const d = new Date(base.getTime() + delta * 86400000);
+    if (key === `${d.getUTCMonth() + 1}-${d.getUTCDate()}`) return true;
+  }
+  return false;
 }
 
 /** Pull checkable claims out of an answer. */
@@ -303,6 +330,9 @@ export function claimSupported(c: Claim, corpus: Corpus): boolean {
       return c.kind === "money" && sumOfSources(v, corpus.money);
     }
     case "date":
+      // An order/shipping ask with no order, invoice, or shipping record: a date on a
+      // related design slide does not prove when an order was placed or installed.
+      if (orderAskWithoutRecord(corpus) && !relativeDay(c.key, corpus.todayIso)) return false;
       return corpus.dates.has(c.key) || weekdayDateOk(c, corpus.todayIso);
     case "time":
       return corpus.times.has(c.key);
@@ -313,8 +343,14 @@ export function claimSupported(c: Claim, corpus: Corpus): boolean {
     case "relative_time":
       return corpus.query.includes(c.key.split(" ").pop() || c.key);
     case "status":
+      // "design review is complete" next to the word "board" must not license "the order is complete".
+      if (orderAskWithoutRecord(corpus)) return false;
       return statusSupported(c, corpus);
   }
+}
+
+function orderAskWithoutRecord(corpus: Corpus): boolean {
+  return isOrderStatusAsk(corpus.query) && !corpus.hasOrderRecord;
 }
 
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
