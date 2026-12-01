@@ -1,6 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#09090B"/>
-  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="rgba(255,255,255,0.22)"/>
-  <path d="M12 11H9.5v2.5M20 11h2.5v2.5M12 21H9.5v-2.5M20 21h2.5v-2.5" fill="none" stroke="#FAFAFA" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="24.5" cy="7.5" r="1.6" fill="#10B981"/>
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#F2F1F8"/>
+  <defs>
+    <linearGradient id="body" x1="30%" y1="8%" x2="68%" y2="95%">
+      <stop offset="0%" stop-color="#E4E6FC"/>
+      <stop offset="28%" stop-color="#B4B8F4"/>
+      <stop offset="62%" stop-color="#8F95EF"/>
+      <stop offset="88%" stop-color="#6C6CE0"/>
+      <stop offset="100%" stop-color="#5550CF"/>
+    </linearGradient>
+    <radialGradient id="hl" cx="36%" cy="26%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="36%" stop-color="#D9DBFC" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#D9DBFC" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="g"><path d="M 512 178
+C 372 178 268 292 268 430
+C 268 500 268 575 272 650
+C 276 720 252 768 278 792
+C 304 816 348 790 384 808
+C 420 826 452 870 512 868
+C 572 870 604 826 640 808
+C 676 790 720 816 746 792
+C 772 768 748 720 752 650
+C 756 575 756 500 756 430
+C 756 292 652 178 512 178
+Z"/></clipPath>
+  </defs>
+  <path d="M 512 178
+C 372 178 268 292 268 430
+C 268 500 268 575 272 650
+C 276 720 252 768 278 792
+C 304 816 348 790 384 808
+C 420 826 452 870 512 868
+C 572 870 604 826 640 808
+C 676 790 720 816 746 792
+C 772 768 748 720 752 650
+C 756 575 756 500 756 430
+C 756 292 652 178 512 178
+Z" fill="url(#body)"/>
+  <g clip-path="url(#g)"><rect width="1024" height="1024" fill="url(#hl)"/></g>
+  <ellipse cx="452" cy="430" rx="26" ry="36" fill="#3A3480"/>
+  <ellipse cx="572" cy="430" rx="26" ry="36" fill="#3A3480"/>
 </svg>
