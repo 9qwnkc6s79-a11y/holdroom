@@ -14,8 +14,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   orientation: "portrait",
   icon: "./assets/icon.png",
   scheme: "hatchos",
-  userInterfaceStyle: "dark",
-  backgroundColor: "#09090B",
+  userInterfaceStyle: "light",
+  backgroundColor: "#FBFBFD",
   ios: {
     bundleIdentifier: "ai.hatchsystems.os",
     buildNumber: "8",
@@ -35,7 +35,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       "expo-splash-screen",
       {
-        backgroundColor: "#09090B",
+        backgroundColor: "#FBFBFD",
         image: "./assets/splash-icon.png",
         imageWidth: 180,
       },

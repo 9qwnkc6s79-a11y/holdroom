@@ -197,7 +197,7 @@ export function ChatComposer({
   ).current;
 
   return (
-    <View style={{ paddingTop: 8, paddingHorizontal: 16, paddingBottom: 10, borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.bg }}>
+    <View style={{ paddingTop: 8, paddingHorizontal: 12, paddingBottom: 10, backgroundColor: colors.bg }}>
       {pickerError ? <T style={[type.cardSubcopy, { color: colors.amberSoft, marginBottom: 8 }]}>{pickerError}</T> : null}
       {attachments.length ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
@@ -247,8 +247,8 @@ export function ChatComposer({
         </View>
       ) : (
         <View style={{ minHeight: 48, maxHeight: 132, borderRadius: 24, backgroundColor: colors.surfaceInput, borderWidth: 1, borderColor: colors.lineCard, paddingLeft: 6, paddingRight: 6, flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Attach a file" hitSlop={6} onPress={() => { void hapticLight(); setPickerError(""); setOpen(true); }} style={{ width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" }}>
-            <IconPlus size={18} color={colors.muted} strokeWidth={1.8} />
+          <Pressable accessibilityRole="button" accessibilityLabel="Attach a file" hitSlop={6} onPress={() => { void hapticLight(); setPickerError(""); setOpen(true); }} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.surfaceButton }}>
+            <IconPlus size={18} color={colors.fgSecondary} strokeWidth={1.8} />
           </Pressable>
           <TextInput
             value={value}
@@ -259,7 +259,7 @@ export function ChatComposer({
             style={[uiFont, type.inputText, { flex: 1, color: colors.fg, paddingVertical: 8, maxHeight: 108, textAlignVertical: "center" }]}
           />
           <Pressable accessibilityRole="button" accessibilityLabel="Dictate" hitSlop={6} onPress={() => void dictate()} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" }}>
-            <IconMic size={18} color={colors.blueSoft} />
+            <IconMic size={18} color={colors.fgSecondary} />
           </Pressable>
           {ready ? (
             <Pressable
@@ -276,19 +276,19 @@ export function ChatComposer({
               <IconArrowUp size={16} color={colors.bg} strokeWidth={2} />
             </Pressable>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="Voice mode" hitSlop={6} onPress={() => { void hapticLight(); onVoice(); }} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.micBg }}>
-            <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colors.blueSky }} />
+          <Pressable accessibilityRole="button" accessibilityLabel="Voice mode" hitSlop={6} onPress={() => { void hapticLight(); onVoice(); }} style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: colors.blueButton }}>
+            <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.white, opacity: 0.95 }} />
           </Pressable>
         </View>
       )}
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         <View style={{ flex: 1, justifyContent: "flex-end" }}>
           <Pressable accessibilityLabel="Close attachments" onPress={() => setOpen(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }} />
-          <View style={{ backgroundColor: "#131316", borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28 }}>
-            <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "#3F3F46", alignSelf: "center", marginTop: 10, marginBottom: 8 }} />
-            <SheetRow icon={<IconPhoto size={18} color="#A1A1AA" />} label="Photo library" onPress={() => void chooseLibrary()} />
-            <SheetRow icon={<IconCamera size={18} color="#A1A1AA" />} label="Take photo" onPress={() => void chooseCamera()} />
-            <SheetRow icon={<IconFiles size={18} color="#A1A1AA" />} label="Files" onPress={() => void chooseFile()} />
+          <View style={{ backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28 }}>
+            <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: colors.lineStrong, alignSelf: "center", marginTop: 10, marginBottom: 8 }} />
+            <SheetRow icon={<IconPhoto size={18} color={colors.muted} />} label="Photo library" onPress={() => void chooseLibrary()} />
+            <SheetRow icon={<IconCamera size={18} color={colors.muted} />} label="Take photo" onPress={() => void chooseCamera()} />
+            <SheetRow icon={<IconFiles size={18} color={colors.muted} />} label="Files" onPress={() => void chooseFile()} />
           </View>
         </View>
       </Modal>

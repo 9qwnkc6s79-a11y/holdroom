@@ -12,13 +12,17 @@ import {
   Folder,
   Image,
   LayoutGrid,
+  Lock,
+  Mail,
   Menu,
   MessageSquare,
   Mic,
+  Monitor,
   MoreHorizontal,
   Paperclip,
   Plus,
   Scan,
+  Search,
   Settings,
   X,
   type LucideIcon,
@@ -94,4 +98,16 @@ export function IconCopy({ size = 18 }: { size?: number }) {
 }
 export function IconDownload({ size = 18 }: { size?: number }) {
   return <Glyph icon={Download} size={size} />;
+}
+export function IconSearch({ size = 18 }: { size?: number }) {
+  return <Glyph icon={Search} size={size} />;
+}
+export function IconMonitor({ size = 18 }: { size?: number }) {
+  return <Glyph icon={Monitor} size={size} />;
+}
+export function IconLock({ size = 14 }: { size?: number }) {
+  return <Glyph icon={Lock} size={size} />;
+}
+export function IconMail({ size = 15 }: { size?: number }) {
+  return <Glyph icon={Mail} size={size} />;
 }

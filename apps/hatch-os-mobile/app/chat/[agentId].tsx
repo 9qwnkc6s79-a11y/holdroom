@@ -6,10 +6,10 @@ import { ApprovalCard } from "@/components/ApprovalCard";
 import { EmailDraftCard } from "@/components/EmailDraftCard";
 import { Screen, StatusLine, T } from "@/components/chrome";
 import { ChatComposer, type PickedFile } from "@/components/ChatComposer";
-import { IconBack, IconClose, IconDots } from "@/components/icons";
+import { IconBack, IconClose, IconMonitor } from "@/components/icons";
 import { MessageBubble } from "@/components/MessageBubble";
 import { PressableScale } from "@/components/PressableScale";
-import { ShapeAvatar, shapeFor } from "@/components/ShapeAvatar";
+import { HatchSphere, ShapeAvatar, shapeFor } from "@/components/ShapeAvatar";
 import { agentLabel, formatWhen, oneParam, startersForAgent, threadUnread } from "@/lib/derive";
 import { hapticRigid, hapticSuccess } from "@/lib/haptics";
 import { markSeen } from "@/lib/seen";
@@ -141,14 +141,14 @@ export default function ChatScreen() {
               </View>
             ) : null}
           </PressableScale>
-          <View style={{ flex: 1, height: 40, borderRadius: 20, backgroundColor: colors.surface, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingHorizontal: 12 }}>
-            <ShapeAvatar name={agent ? agentLabel(agent) : "Assistant"} shape={shapeFor(agentIndex)} size={24} />
+          <View style={{ height: 40, borderRadius: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingLeft: 6, paddingRight: 14 }}>
+            {agent && agentLabel(agent) !== "Hatch" ? <ShapeAvatar name={agentLabel(agent)} size={28} /> : <HatchSphere size={28} />}
             <T style={[type.headerBrand, { color: colors.fg, flexShrink: 1 }]} numberOfLines={1}>
-              {agent ? agentLabel(agent) : "Assistant"}
+              {agent ? agentLabel(agent) : "Hatch"}
             </T>
           </View>
-          <PressableScale accessibilityRole="button" accessibilityLabel="Chat menu" onPress={() => setMenu(true)} style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }}>
-            <IconDots size={18} color={colors.fg} />
+          <PressableScale accessibilityRole="button" accessibilityLabel="Assistant details" onPress={() => setMenu(true)} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
+            <IconMonitor size={18} color={colors.fgSecondary} />
           </PressableScale>
         </View>
         <ScrollView
@@ -275,7 +275,7 @@ export default function ChatScreen() {
         <ChatComposer
           value={draft}
           onChangeText={setDraft}
-          placeholder={agent ? `Ask ${agentLabel(agent)}` : "Ask Hatch"}
+          placeholder={agent ? `Message ${agentLabel(agent)}` : "Message Hatch"}
           attachments={files}
           onRemove={(id) => setFiles((current) => current.filter((file) => file.id !== id))}
           onPick={(file) => void pick(file)}

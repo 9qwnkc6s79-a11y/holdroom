@@ -76,10 +76,9 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
   }, []);
 
   function applyTheme(value: string) {
-    const dark = value === "dark" || (value === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-    document.documentElement.style.colorScheme = dark ? "dark" : "light";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#09090B" : "#FFFFFF");
+    document.documentElement.dataset.theme = "light";
+    document.documentElement.style.colorScheme = "light";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#FBFBFD");
     localStorage.setItem("hatch-theme", value);
     setTheme(value);
   }
@@ -341,6 +340,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
           ) : null}
           {page === "appearance" ? (
             <section className="set-card">
+              <p className="set-note">Hatch OS uses the light messenger. Dark and system stay saved, and the workspace stays light.</p>
               {["light", "dark", "system"].map((item) => (
                 <button key={item} type="button" className="set-row" onClick={() => applyTheme(item)}>
                   <span className="set-main"><strong>{item[0].toUpperCase() + item.slice(1)}</strong></span>
