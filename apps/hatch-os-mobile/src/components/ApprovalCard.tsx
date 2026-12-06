@@ -20,6 +20,7 @@ function Button({ label, onPress, disabled, primary, flex = 1 }: { label: string
       accessibilityLabel={label}
       style={{
         flex,
+        flexShrink: 0,
         height: 40,
         paddingHorizontal: 18,
         borderRadius: 999,

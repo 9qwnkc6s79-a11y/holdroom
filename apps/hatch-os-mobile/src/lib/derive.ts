@@ -242,6 +242,75 @@ export function presenceState(
   return waiting ? "needsApproval" : "idle";
 }
 
+export interface AssistantRowView {
+  id: string;
+  name: string;
+  preview: string;
+  when: string;
+  threadId?: string;
+  pinned: boolean;
+  index: number;
+}
+
+/** One row per assistant. Pins sort first. Nobody is dropped for being second. */
+export function assistantRows(
+  agents: Agent[],
+  threads: ChatThread[],
+  opts: { hiddenIds?: string[]; query?: string } = {},
+): AssistantRowView[] {
+  const hidden = new Set(opts.hiddenIds || []);
+  const q = (opts.query || "").trim().toLowerCase();
+  const rows: AssistantRowView[] = [];
+  agents.forEach((agent, index) => {
+    if (hidden.has(agent.id)) return;
+    const name = agentLabel(agent);
+    const owned = threads
+      .filter((thread) => thread.agentId === agent.id && !thread.archived)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+    const latest = owned[0];
+    const last = latest ? [...(latest.messages || [])].reverse().find((message) => message.text.trim()) : undefined;
+    const preview = snippet(last?.text) || agent.description || agent.title;
+    if (q && !`${name} ${preview}`.toLowerCase().includes(q)) return;
+    rows.push({
+      id: agent.id,
+      name,
+      preview,
+      when: latest?.updatedAt || "",
+      threadId: latest?.id,
+      pinned: Boolean(agent.pinned),
+      index,
+    });
+  });
+  return rows.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return a.index - b.index;
+  });
+}
+
+export type AssistantListPhase = "loading" | "error" | "empty" | "ready";
+
+/** “No bots yet” only after a successful fetch that really returned none. */
+export function assistantListPhase(input: { hydrated: boolean; refreshing: boolean; error: string; count: number }): AssistantListPhase {
+  if (input.count > 0) return "ready";
+  if (!input.hydrated || input.refreshing) return "loading";
+  if (input.error) return "error";
+  return "empty";
+}
+
+/** The new-chat sheet still has someone to message when the list failed. */
+export function newChatAgents(visible: Agent[], fallback: Agent[], hiddenIds: string[] = []): Agent[] {
+  if (visible.length) return visible;
+  const hidden = new Set(hiddenIds);
+  const open = fallback.filter((agent) => !hidden.has(agent.id));
+  return open.length ? open : fallback.slice(0, 1);
+}
+
+/** Once there is text, the mic and Voice mode step aside so Send is the trailing control. */
+export function composerControls(text: string, ready: boolean): { showMic: boolean; showVoice: boolean; showSend: boolean } {
+  const typing = text.trim().length > 0;
+  return { showMic: !typing, showVoice: !typing, showSend: ready };
+}
+
 export function startersForAgent(agent: { id: string } | undefined): string[] {
   const id = agent?.id || "";
   if (id === "legal") {

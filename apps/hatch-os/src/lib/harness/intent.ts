@@ -34,6 +34,8 @@ export interface Intent {
   dateRange?: { from: string; to: string };
   /** True when the ask leaned on earlier turns ("what about the permit?"). */
   followUp: boolean;
+  /** "Are you connected to my email?" — answer from the prompt, do not search. */
+  capability?: boolean;
 }
 
 const FILLER = [
@@ -128,6 +130,37 @@ export function fixTypo(word: string): string {
   return bestD <= max ? best : word;
 }
 
+const CAPABILITY_FILLER = new Set(
+  (
+    "are you r u do does can could have has is am my our the to a an your me i we what which whats " +
+    "apps app sources source accounts account able connected connection connect access hooked linked signed logged set up synced " +
+    "see read reach use using email emails mail inbox gmail outlook drive onedrive calendar files file docs doc slack notion " +
+    "yet now please just already still right there any anything everything all of in on with for and or it its this that " +
+    "hatch assistant bot available working work got get into from be been being not no yes yeah ok okay hey hi " +
+    "integration integrations plugin plugins connector connectors youre whats"
+  ).split(/\s+/),
+);
+
+/**
+ * Capability questions ("are you connected to my email?") are about the link,
+ * not about a message or a file. Leftover topic words mean they want a search.
+ */
+export function isCapabilityQuestion(raw: string): boolean {
+  const lower = normalize(String(raw || "")).replace(/\s+/g, " ").trim();
+  if (!lower) return false;
+  const asks =
+    /\b(are you|youre|r u|do you|can you|could you|have you|are we)\b/.test(lower) ||
+    /^(is|are) (my |our |the )?(email|gmail|inbox|mail|drive|calendar|slack|notion|files)\b/.test(lower) ||
+    /\b(what|whats|which) (apps|sources|accounts|connectors )?(are )?(you )?(connected|linked|hooked)\b/.test(lower) ||
+    /\bwhat (can|do) you (access|see|read|reach|use)\b/.test(lower) ||
+    /\b(whats connected|what are you connected to)\b/.test(lower);
+  if (!asks) return false;
+  const about = /\b(connected|connection|connect|access|hooked|linked|synced|see|read|reach|use|able)\b/.test(lower);
+  if (!about) return false;
+  const leftover = lower.split(/\s+/).filter((word) => word && !CAPABILITY_FILLER.has(word) && !/^\d+$/.test(word));
+  return leftover.length === 0;
+}
+
 export function analyzeIntent(
   query: string,
   opts: { memory?: FirmMemory | null; connected?: Set<string>; history?: { role: string; text: string }[]; todayIso?: string; depth?: number } = {},
@@ -151,6 +184,22 @@ export function analyzeIntent(
     return {
       kind: "remember", needsTools: false, sources: [], entities: [], terms: [], phrases: [], queries: [],
       answerShape: "Confirm in one short sentence what you will remember.", fact, followUp: false,
+    };
+  }
+
+  if (isCapabilityQuestion(raw)) {
+    return {
+      kind: "chat",
+      needsTools: false,
+      sources: [],
+      entities: [],
+      terms: [],
+      phrases: [],
+      queries: [],
+      answerShape:
+        "The person is asking what you can reach. Answer in one or two sentences from the connected-sources line. Do not search mail or files, and do not describe messages or files you did not open.",
+      followUp: false,
+      capability: true,
     };
   }
 

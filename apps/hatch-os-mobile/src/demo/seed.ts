@@ -15,6 +15,7 @@ export const DEMO_AGENTS: Agent[] = [
     departmentId: "enterprise",
     writeDepartmentId: "hq-ops",
     icon: "brackets",
+    pinned: true,
   },
   {
     id: "operations",
@@ -24,6 +25,7 @@ export const DEMO_AGENTS: Agent[] = [
     departmentId: "hq-ops",
     writeDepartmentId: "hq-ops",
     icon: "layers",
+    pinned: true,
   },
   {
     id: "legal",
@@ -33,6 +35,7 @@ export const DEMO_AGENTS: Agent[] = [
     departmentId: "legal",
     writeDepartmentId: "legal",
     icon: "scale",
+    pinned: true,
   },
   {
     id: "finance",
@@ -42,6 +45,7 @@ export const DEMO_AGENTS: Agent[] = [
     departmentId: "finance",
     writeDepartmentId: "finance",
     icon: "trending-up",
+    pinned: false,
   },
 ];
 

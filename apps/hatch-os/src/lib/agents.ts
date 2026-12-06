@@ -85,3 +85,34 @@ export const AGENTS: HatchAgent[] = [
 export function agentById(id?: string | null): HatchAgent {
   return AGENTS.find((agent) => agent.id === id) || AGENTS[0];
 }
+
+const SEED_IDS = new Set(AGENTS.map((agent) => agent.id));
+
+/**
+ * The four built-in assistants always stay in the list. A saved roster that
+ * dropped Operations (or any other seed) gets that seed back. Saved names and
+ * pins on a seed win over the defaults. Assistants the firm added stay after
+ * the seeds.
+ */
+export function withSeedAgents(stored: HatchAgent[] | null | undefined): HatchAgent[] {
+  const list = Array.isArray(stored) ? stored : [];
+  const savedSeeds = new Map<string, HatchAgent>();
+  const extras: HatchAgent[] = [];
+  for (const agent of list) {
+    if (!agent?.id) continue;
+    if (SEED_IDS.has(agent.id)) savedSeeds.set(agent.id, agent);
+    else extras.push(agent);
+  }
+  const seeds = AGENTS.map((seed) => {
+    const saved = savedSeeds.get(seed.id);
+    if (!saved) return { ...seed };
+    return {
+      ...seed,
+      ...saved,
+      id: seed.id,
+      departmentId: saved.departmentId || seed.departmentId,
+      writeDepartmentId: saved.writeDepartmentId || seed.writeDepartmentId,
+    };
+  });
+  return [...seeds, ...extras];
+}

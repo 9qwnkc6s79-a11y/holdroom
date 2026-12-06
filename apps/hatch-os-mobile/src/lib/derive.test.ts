@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, ChatThread } from "../api/types.ts";
-import { activityLine, composeDictation, greeting, hostLine, isWaitStatus, jpegName, normalizeInvite, startersForAgent, tasksFromThreads } from "./derive.ts";
+import { activityLine, assistantListPhase, assistantRows, composeDictation, composerControls, greeting, hostLine, isWaitStatus, jpegName, newChatAgents, normalizeInvite, startersForAgent, tasksFromThreads } from "./derive.ts";
 
 const legal: Agent = {
   id: "legal",
@@ -103,4 +103,54 @@ test("startersForAgent returns 3 non-empty starter prompts", () => {
 test("activityLine falls back to tool details when note is generic", () => {
   assert.equal(activityLine("Running…", [{ detail: "Gmail: Boundaries Little Elm" }]), "Reading Gmail…");
   assert.equal(activityLine("", [{ detail: "Google Drive: Lease.docx" }]), "Reading Drive…");
+});
+
+function firmAgent(id: string, name: string, pinned = false): Agent {
+  return { id, name, title: name, description: `${name} desk`, departmentId: id, writeDepartmentId: id, pinned };
+}
+
+test("Operations stays on the list when only Hatch has a thread", () => {
+  const agents = [firmAgent("general", "Hatch", true), firmAgent("operations", "Operations", true), firmAgent("legal", "Legal", true), firmAgent("finance", "Finance")];
+  const threads: ChatThread[] = [
+    {
+      id: "t1",
+      title: "Hello",
+      departmentId: "enterprise",
+      agentId: "general",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      messages: [{ id: "m", role: "user", text: "Hi", done: true }],
+    },
+  ];
+  const rows = assistantRows(agents, threads);
+  assert.deepEqual(rows.map((row) => row.id), ["general", "operations", "legal", "finance"]);
+});
+
+test("a user pin sorts that assistant first without hiding the others", () => {
+  const agents = [firmAgent("general", "Hatch"), firmAgent("operations", "Operations"), firmAgent("finance", "Finance", true)];
+  const rows = assistantRows(agents, []);
+  assert.equal(rows[0]?.id, "finance");
+  assert.equal(rows.length, 3);
+  const hidden = assistantRows(agents, [], { hiddenIds: ["operations"] });
+  assert.deepEqual(hidden.map((row) => row.id), ["finance", "general"]);
+});
+
+test("a failed fetch is loading or the error, never an empty roster", () => {
+  assert.equal(assistantListPhase({ hydrated: false, refreshing: false, error: "", count: 0 }), "loading");
+  assert.equal(assistantListPhase({ hydrated: true, refreshing: true, error: "", count: 0 }), "loading");
+  assert.equal(assistantListPhase({ hydrated: true, refreshing: false, error: "The network dropped.", count: 0 }), "error");
+  assert.equal(assistantListPhase({ hydrated: true, refreshing: false, error: "", count: 0 }), "empty");
+  assert.equal(assistantListPhase({ hydrated: true, refreshing: false, error: "The network dropped.", count: 4 }), "ready");
+});
+
+test("new chat still has Hatch when the assistant list failed", () => {
+  const fallback = [firmAgent("general", "Hatch"), firmAgent("operations", "Operations")];
+  assert.equal(newChatAgents([], fallback).length, 2);
+  assert.equal(newChatAgents([], fallback, ["operations"])[0]?.id, "general");
+});
+
+test("typing hides the mic and voice mode and keeps send", () => {
+  assert.deepEqual(composerControls("", false), { showMic: true, showVoice: true, showSend: false });
+  assert.deepEqual(composerControls("Hello", true), { showMic: false, showVoice: false, showSend: true });
+  assert.deepEqual(composerControls("   ", false), { showMic: true, showVoice: true, showSend: false });
 });

@@ -3,14 +3,14 @@ import { Platform } from "react-native";
 
 interface SpeechNative {
   requestPermissions: () => Promise<boolean>;
+  requestMic?: () => Promise<boolean>;
   start: (locale: string) => Promise<{ onDevice?: boolean } | boolean>;
   startCapture: () => Promise<boolean>;
   stop: () => Promise<string | null>;
   addListener: (event: string, listener: (payload: Record<string, unknown>) => void) => { remove: () => void };
 }
 
-export const HOST_STT_UNAVAILABLE =
-  "On-device speech isn’t available on this iPhone, and Hatch’s speech service is not connected on your firm’s host yet.";
+export const HOST_STT_UNAVAILABLE = "Dictation isn't available yet on this Hatch.";
 
 export interface SpeechSession {
   onDevice: boolean;
@@ -37,9 +37,6 @@ async function startIos(
   handlers: { onText: (text: string) => void; onLevel: (level: number) => void },
 ): Promise<SpeechSession | { error: string }> {
   let smooth = 0;
-  const result = native.addListener("result", (payload) => {
-    if (typeof payload.text === "string") handlers.onText(payload.text);
-  });
   const level = native.addListener("level", (payload) => {
     if (typeof payload.value !== "number") return;
     smooth = smooth * 0.35 + payload.value * 0.65;
@@ -47,46 +44,30 @@ async function startIos(
   });
   const error = native.addListener("error", () => undefined);
   const detach = () => {
-    result.remove();
     level.remove();
     error.remove();
   };
   try {
-    const allowed = await native.requestPermissions();
+    const allowed = native.requestMic ? await native.requestMic() : await native.requestPermissions();
     if (!allowed) {
       detach();
-      return { error: "Hatch OS needs the microphone and speech recognition. Audio stays on this iPhone." };
+      return { error: "Hatch OS needs the microphone. The recording is transcribed on your firm’s host." };
     }
-    try {
-      await native.start("en-US");
-      return {
-        onDevice: true,
-        stop: async () => {
-          detach();
-          try {
-            return await native.stop();
-          } catch {
-            return null;
-          }
-        },
-      };
-    } catch {
-      await native.startCapture();
-      return {
-        onDevice: false,
-        stop: async () => {
-          detach();
-          try {
-            return await native.stop();
-          } catch {
-            return null;
-          }
-        },
-      };
-    }
+    await native.startCapture();
+    return {
+      onDevice: false,
+      stop: async () => {
+        detach();
+        try {
+          return await native.stop();
+        } catch {
+          return null;
+        }
+      },
+    };
   } catch (caught) {
     detach();
-    const message = caught instanceof Error ? caught.message : "Speech recognition is not available on this iPhone.";
+    const message = caught instanceof Error ? caught.message : "The microphone is not available.";
     return { error: message };
   }
 }

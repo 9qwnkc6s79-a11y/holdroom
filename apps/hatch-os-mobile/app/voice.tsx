@@ -10,7 +10,7 @@ import { Screen, StatusLine, T } from "@/components/chrome";
 import { IconLock, IconMic } from "@/components/icons";
 import { oneParam } from "@/lib/derive";
 import { hapticLight } from "@/lib/haptics";
-import { startListening, type SpeechSession } from "@/lib/speech";
+import { HOST_STT_UNAVAILABLE, startListening, type SpeechSession } from "@/lib/speech";
 import { useHatch } from "@/state/hatch";
 import { useMotion } from "@/state/motion";
 import { usePrefs } from "@/state/prefs";
@@ -22,12 +22,12 @@ export default function VoiceScreen() {
   useRequireSession();
   const router = useRouter();
   const params = useLocalSearchParams<{ agent?: string; thread?: string }>();
-  const { agents, send } = useHatch();
+  const { send, resolveAgent } = useHatch();
   const { voice } = usePrefs();
   const { systemReduced } = useMotion();
   const requested = oneParam(params.agent);
   const threadId = oneParam(params.thread);
-  const agent = agents.find((item) => item.id === requested) || agents[0];
+  const agent = (requested ? resolveAgent(requested) : undefined) || resolveAgent("general");
   const [transcript, setTranscript] = useState("");
   const [level, setLevel] = useState(0);
   const [phase, setPhase] = useState<SphereState>(voice ? "listening" : "idle");
@@ -119,16 +119,27 @@ export default function VoiceScreen() {
     hearing.current = null;
     let spoken = (text.current || transcript).trim();
     if (!spoken && clip) {
+      setHint("Transcribing on your firm’s host…");
       try {
         const heard = await transcribeClip({ uri: clip, name: "voice.wav", mimeType: "audio/wav" });
         if (heard.text && !heard.stub) spoken = heard.text.trim();
-        else if (heard.note) setHint(heard.note);
-      } catch {
-        setHint("Hatch could not read that. Try again, or type it instead.");
+        else {
+          setHint(heard.note || HOST_STT_UNAVAILABLE);
+          setBusy(false);
+          setPhase("idle");
+          return;
+        }
+      } catch (error) {
+        setHint(error instanceof Error && error.message ? error.message : HOST_STT_UNAVAILABLE);
+        setBusy(false);
+        setPhase("idle");
+        return;
       }
     }
     if (!spoken || !agent) {
-      close();
+      setHint(spoken ? "No assistant is available." : "Hatch didn’t hear any words. Try again.");
+      setBusy(false);
+      setPhase("idle");
       return;
     }
     setTranscript(spoken);

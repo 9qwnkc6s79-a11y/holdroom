@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { analyzeIntent } from "./intent.ts";
+import { buildSystemPrompt } from "./system-prompt.ts";
 import { addFact, emptyMemory, matchEntities, rememberRequest, sanitizeMemory } from "./memory.ts";
 import { budgetEvidence, compactThread, formatCsvForModel, stripQuoted } from "./context.ts";
 import { applyModelOutput, buildRequest, cleanAnswer, initHarness, runToCompletion, advance } from "./engine.ts";
@@ -118,6 +119,29 @@ test("word-form math and casual banter stay plain chat without searching", () =>
   assert.equal(analyzeIntent("what's 2 plus 2", { connected: google }).needsTools, false);
   assert.equal(analyzeIntent("Lol what is pussified nation?", { connected: google }).needsTools, false);
   assert.equal(analyzeIntent("did anyone email about pussified nation?", { connected: google }).needsTools, true);
+});
+
+test("connection questions stay chat and do not search mail or files", () => {
+  for (const ask of ["are you connected to my email?", "can you access my gmail?", "is my drive connected?", "what are you connected to?"]) {
+    const intent = analyzeIntent(ask, { connected: google });
+    assert.equal(intent.kind, "chat", ask);
+    assert.equal(intent.needsTools, false, ask);
+    assert.deepEqual(intent.sources, [], ask);
+    assert.equal(intent.capability, true, ask);
+  }
+  const hunt = analyzeIntent("can you read my latest emails about the sign", { connected: google });
+  assert.equal(hunt.needsTools, true);
+  const brief = analyzeIntent("Can you brief me on the current status of the Monument sign for Little Elm?", { connected: google });
+  assert.equal(brief.needsTools, true);
+  const prompt = buildSystemPrompt({
+    today: "Sunday, December 6, 2026",
+    intent: analyzeIntent("are you connected to my email?", { connected: google }),
+    connected: ["google", "email"],
+    toolProtocol: "none",
+    tools: [],
+  });
+  assert.match(prompt, /Connected on this host: google, email/);
+  assert.doesNotMatch(prompt, /EVIDENCE/);
 });
 
 test("real Monument sign and follow-up draft queries drop noise words", () => {

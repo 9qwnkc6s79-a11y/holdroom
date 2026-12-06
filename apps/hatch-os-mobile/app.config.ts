@@ -2,8 +2,8 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 
 const camera = "Hatch OS uses the camera so you can attach a photo to a message.";
 const photos = "Hatch OS uses your photo library so you can attach a photo to a message.";
-const microphone = "Hatch OS uses the microphone so you can dictate in the chat. Audio is transcribed on this iPhone.";
-const speech = "Hatch OS uses speech recognition to type what you say. Recognition stays on this iPhone and is not sent to another company.";
+const microphone = "Hatch OS uses the microphone so you can dictate in the chat. Audio is transcribed on your firm’s host.";
+const speech = "Hatch OS does not use Apple speech recognition. Dictation is recorded here and transcribed on your firm’s host.";
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,

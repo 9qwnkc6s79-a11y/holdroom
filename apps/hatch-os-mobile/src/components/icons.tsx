@@ -100,6 +100,26 @@ export function IconDots({ size = 16, color = "#8E8E98" }: IconProps) {
   );
 }
 
+export function IconPin(props: IconProps) {
+  return <Glyph {...props} d="M9 4 H15 V8 L17 11 V13 H13 V20 L12 21 L11 20 V13 H7 V11 L9 8 Z" />;
+}
+
+export function IconTrash(props: IconProps) {
+  return <Glyph {...props} d="M5 7 H19 M9 7 V5 H15 V7 M8 7 L8.8 19 H15.2 L16 7" />;
+}
+
+export function IconPencil(props: IconProps) {
+  return <Glyph {...props} d="M4 20 L8 19 L18 9 L15 6 L5 16 Z M14 7 L17 10" />;
+}
+
+export function IconSliders(props: IconProps) {
+  return <Glyph {...props} d="M4 8 H20 M4 16 H20 M8 8 V5 M8 11 V8 M16 16 V13 M16 19 V16" />;
+}
+
+export function IconLink(props: IconProps) {
+  return <Glyph {...props} d="M10 13 L14 9 M9 8 L7.5 9.5 A3 3 0 0 0 11.7 13.7 L13 12.4 M15 16 L16.5 14.5 A3 3 0 0 0 12.3 10.3 L11 11.6" />;
+}
+
 export function roleIcon(id: string | undefined, props: IconProps) {
   if (id === "scale") return <Glyph {...props} d="M12 4 V20 M7 20 H17 M12 7 L6.5 13 H4 M12 7 L17.5 13 H20 M6.5 13 a2.2 2.2 0 1 0 0 0.1 M17.5 13 a2.2 2.2 0 1 0 0 0.1" />;
   if (id === "layers") return <Glyph {...props} d="M12 4 L20 8 L12 12 L4 8 Z M4 12 L12 16 L20 12 M4 16 L12 20 L20 16" />;

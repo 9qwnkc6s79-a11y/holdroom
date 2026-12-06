@@ -175,7 +175,6 @@ function toolEvents(state: HarnessState): ToolEvent[] {
     .map((event) => ({ name: event.source || "search", ok: event.status !== "failed", detail: event.label }));
 }
 
-
 function extractTurnAnchor(state: HarnessState, answer = ""): TurnAnchor | undefined {
   const full = state.evidence.filter((e) => !e.shallow && e.source !== "memory");
   const cited = answer ? full.filter((e) => answerUsesSource(answer, e)) : [];

@@ -2,9 +2,8 @@ import AVFoundation
 import ExpoModulesCore
 import Speech
 
-/// On-device speech recognition for Hatch OS.
-/// SFSpeechRecognizer is required to stay on the iPhone. If this locale cannot
-/// do that, recognition is refused and only a WAV is kept for the firm host.
+/// Records a WAV for Hatch’s own Whisper server.
+/// Apple speech recognition is not used. The clip is 16 kHz mono PCM.
 public class HatchSpeechModule: Module {
   private let audioEngine = AVAudioEngine()
   private var recognizer: SFSpeechRecognizer?
@@ -24,9 +23,13 @@ public class HatchSpeechModule: Module {
 
     AsyncFunction("requestPermissions") { (promise: Promise) in
       AVAudioSession.sharedInstance().requestRecordPermission { micOK in
-        SFSpeechRecognizer.requestAuthorization { status in
-          promise.resolve(micOK && status == .authorized)
-        }
+        promise.resolve(micOK)
+      }
+    }
+
+    AsyncFunction("requestMic") { (promise: Promise) in
+      AVAudioSession.sharedInstance().requestRecordPermission { micOK in
+        promise.resolve(micOK)
       }
     }
 
@@ -141,7 +144,27 @@ public class HatchSpeechModule: Module {
     samples.removeAll(keepingCapacity: false)
     sampleLock.unlock()
     stopEngine()
-    return writeWav(samples: captured, rate: Int(rate))
+    let target = 16000
+    let down = downsample(captured, from: Int(rate), to: target)
+    return writeWav(samples: down, rate: down.isEmpty ? Int(rate) : target)
+  }
+
+  /// Average blocks down to 16 kHz so a minute of speech stays under a few megabytes.
+  private func downsample(_ samples: [Float], from: Int, to: Int) -> [Float] {
+    guard from > to, from > 0, !samples.isEmpty else { return samples }
+    let ratio = Double(from) / Double(to)
+    let count = Int(Double(samples.count) / ratio)
+    var out: [Float] = []
+    out.reserveCapacity(max(0, count))
+    for index in 0..<count {
+      let start = Int(Double(index) * ratio)
+      let end = min(samples.count, max(start + 1, Int(Double(index + 1) * ratio)))
+      if start >= samples.count { break }
+      var sum: Float = 0
+      for sampleIndex in start..<end { sum += samples[sampleIndex] }
+      out.append(sum / Float(end - start))
+    }
+    return out
   }
 
   private func stopEngine() {

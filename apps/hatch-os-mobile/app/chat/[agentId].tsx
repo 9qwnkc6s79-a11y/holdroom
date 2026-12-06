@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import type { DraftFile, RoutineEdits } from "@/api/types";
+import { AgentProfileSheet } from "@/components/AgentProfileSheet";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { EmailDraftCard } from "@/components/EmailDraftCard";
 import { Screen, StatusLine, T } from "@/components/chrome";
 import { ChatComposer, type PickedFile } from "@/components/ChatComposer";
-import { IconBack, IconClose, IconMonitor } from "@/components/icons";
+import { IconBack, IconMonitor } from "@/components/icons";
 import { MessageBubble } from "@/components/MessageBubble";
 import { PressableScale } from "@/components/PressableScale";
 import { HatchSphere, ShapeAvatar, shapeFor } from "@/components/ShapeAvatar";
-import { agentLabel, formatWhen, oneParam, startersForAgent, threadUnread } from "@/lib/derive";
+import { agentLabel, oneParam, startersForAgent, threadUnread } from "@/lib/derive";
 import { hapticRigid, hapticSuccess } from "@/lib/haptics";
 import { markSeen } from "@/lib/seen";
 import { useHatch } from "@/state/hatch";
@@ -23,8 +24,8 @@ export default function ChatScreen() {
   const params = useLocalSearchParams<{ agentId: string; thread?: string; preview?: string; attach?: string; dictate?: string; said?: string }>();
   const agentId = oneParam(params.agentId) || "";
   const threadId = oneParam(params.thread);
-  const { agents, threads, turns, messagesFor, phaseFor, send, decide, actOnEmailDraft, prepareAttachment, startThread, archiveThread } = useHatch();
-  const agent = agents.find((item) => item.id === agentId) || agents[0];
+  const { agents, threads, turns, messagesFor, phaseFor, send, decide, actOnEmailDraft, prepareAttachment, startThread, archiveThread, renameAgent, resolveAgent } = useHatch();
+  const agent = resolveAgent(agentId) || resolveAgent("general");
   const messages = messagesFor(agent?.id || agentId, threadId);
   const phase = phaseFor(agent?.id || agentId);
   const [draft, setDraft] = useState(oneParam(params.said) || "");
@@ -289,72 +290,41 @@ export default function ChatScreen() {
           }}
         />
       </KeyboardAvoidingView>
-      <Modal visible={menu} transparent animationType="slide" onRequestClose={() => setMenu(false)}>
-        <View style={{ flex: 1, justifyContent: "flex-end" }}>
-          <Pressable accessibilityLabel="Close chat menu" onPress={() => setMenu(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }} />
-          <View style={{ backgroundColor: "#131316", borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingBottom: 28 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingTop: 8 }}>
-              <PressableScale accessibilityRole="button" accessibilityLabel="Close" onPress={() => setMenu(false)} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-                <IconClose size={18} color={colors.fg} />
-              </PressableScale>
-              <T style={[type.headerBrand, { color: colors.fg, flex: 1, textAlign: "center" }]}>{agent ? agentLabel(agent) : "Chat"}</T>
-              <View style={{ width: 44 }} />
-            </View>
-            <MenuRow label="Library" detail="Search firm files, drafts, and synced apps" onPress={() => { setMenu(false); router.push("/library"); }} />
-            <MenuRow label="Connect apps" detail="Gmail, Drive, Slack, Notion, and more" onPress={() => { setMenu(false); router.push("/plugins"); }} />
-            <MenuRow label="Bot settings" detail="Model & Ethics, permissions, and the firm host" onPress={() => { setMenu(false); router.push("/profile"); }} />
-            <MenuRow label="Fresh chat" detail="Starts a new thread. The host keeps this one." onPress={() => { setMenu(false); if (agent) void startFresh(agent.id); }} />
-            {agentThreads.length > 0 ? (
-              <View style={{ paddingHorizontal: 20, paddingTop: 10, gap: 6 }}>
-                <T style={[type.metaLabel, { color: colors.dim }]}>RECENT THREADS</T>
-                {agentThreads.map((item) => {
-                  const active = item.id === threadId || (!threadId && item.id === agentThreads[0]?.id);
-                  return (
-                    <View key={item.id} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                      <PressableScale
-                        accessibilityRole="button"
-                        accessibilityLabel={item.title || "Thread"}
-                        onPress={() => {
-                          setMenu(false);
-                          router.replace(`/chat/${agent?.id || agentId}?thread=${encodeURIComponent(item.id)}`);
-                        }}
-                        style={{ flex: 1, paddingVertical: 8 }}
-                      >
-                        <T style={[type.cardSubcopy, { color: active ? colors.blueSky : colors.fg }]} numberOfLines={1}>
-                          {item.title || "Conversation"} · {formatWhen(item.updatedAt)}
-                        </T>
-                      </PressableScale>
-                      <PressableScale
-                        accessibilityRole="button"
-                        accessibilityLabel={`Delete ${item.title || "thread"}`}
-                        onPress={() => {
-                          void archiveThread(item.id);
-                          if (item.id === threadId && agent) {
-                            setMenu(false);
-                            router.replace(`/chat/${agent.id}`);
-                          }
-                        }}
-                        style={{ paddingHorizontal: 10, paddingVertical: 6 }}
-                      >
-                        <T style={[type.metaLabel, { color: colors.muted }]}>Delete</T>
-                      </PressableScale>
-                    </View>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </View>
-      </Modal>
+      <AgentProfileSheet
+        visible={menu}
+        agent={agent}
+        threads={agentThreads}
+        activeThreadId={threadId}
+        onClose={() => setMenu(false)}
+        onRename={(name) => (agent ? renameAgent(agent.id, name) : Promise.resolve("No assistant."))}
+        onNewChat={() => {
+          setMenu(false);
+          if (agent) void startFresh(agent.id);
+        }}
+        onOpenThread={(id) => {
+          setMenu(false);
+          router.replace(`/chat/${agent?.id || agentId}?thread=${encodeURIComponent(id)}`);
+        }}
+        onDeleteThread={(id) => {
+          void archiveThread(id);
+          if (id === threadId && agent) {
+            setMenu(false);
+            router.replace(`/chat/${agent.id}`);
+          }
+        }}
+        onLibrary={() => {
+          setMenu(false);
+          router.push("/library");
+        }}
+        onConnect={() => {
+          setMenu(false);
+          router.push("/plugins");
+        }}
+        onSettings={() => {
+          setMenu(false);
+          router.push("/profile");
+        }}
+      />
     </Screen>
-  );
-}
-
-function MenuRow({ label, detail, onPress }: { label: string; detail: string; onPress: () => void }) {
-  return (
-    <PressableScale accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={{ paddingHorizontal: 20, paddingVertical: 14 }}>
-      <T style={[type.rowTitle, { color: colors.fg }]}>{label}</T>
-      <T style={[type.cardSubcopy, { color: colors.muted, marginTop: 2 }]}>{detail}</T>
-    </PressableScale>
   );
 }

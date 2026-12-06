@@ -36,7 +36,7 @@ Invite codes are whatever your firm’s host already accepts, including codes lo
 
 Image attachments use `/api/extract` and `/api/ingest`, the same path as the web app. That extract route does not OCR images. It returns a note, and the file is still saved on the host by filename.
 
-Voice uses on-device speech recognition on iPhone. If that returns no words, the clip is posted to `/api/transcribe`. The host currently answers that route with a stub and does not transcribe audio.
+Voice records on the iPhone and posts the clip to `/api/transcribe`. The host sends it to a self-hosted Whisper server (`HATCH_WHISPER_URL`, faster-whisper or whisper.cpp). It does not use Apple speech recognition or a paid transcription API. If the URL is unset, the route returns an error and the composer shows it.
 
 ## TestFlight
 
