@@ -1288,3 +1288,135 @@ test("the chat loop reads the monument quote even when relevance ranks the 2024 
   assert.ok(result.emailDraft?.debug?.candidates.some((row) => row.id === agreement));
   assert.doesNotMatch(result.emailDraft?.body || "", /check|ACH|payment|signed agreement/i);
 });
+
+test("a newer city thread loses to the cited Daniel and Robert quote", async () => {
+  const prevDebug = process.env.HATCH_DRAFT_DEBUG;
+  process.env.HATCH_DRAFT_DEBUG = "1";
+  const quote = "1a20de84a50e3ce0";
+  const city = "1a238aff00fbd5e8";
+  const decoy = "1a2dec0a00000001";
+  const self = "daniel@boundariescoffee.com";
+  const robert = "robert@lnssigns.com";
+  const fillers = Array.from({ length: 9 }, (_, i) => {
+    const id = `1a2f11100000000${i}`;
+    return {
+      id,
+      title: `Monument Sign note ${i + 1}`,
+      date: `2026-11-${String(10 + i).padStart(2, "0")}`,
+      headers: `From: Robert Hyman <${robert}>\nTo: clerk${i}@littleelm.gov\nCc: Daniel Keene <${self}>`,
+    };
+  });
+  const threads = [
+    { id: city, title: "From Robert Hyman Regarding Monument Sign-Boundaries", date: "2026-12-02", headers: `From: Robert Hyman <${robert}>\nTo: Chris Chessong <chessong@littleelm.gov>\nCc: Daniel Keene <${self}>` },
+    { id: decoy, title: "Re: Monument Sign permit check-in", date: "2026-12-03", headers: `From: Daniel Keene <${self}>\nTo: Robert Hyman <${robert}>` },
+    { id: quote, title: "Quote For Monument Sign-Little Elm", date: "2025-11-25", headers: `From: Daniel Keene <${self}>\nTo: Robert Hyman <${robert}>\nI'll see you tomorrow at 10:30.\n\nFrom: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>` },
+    ...fillers,
+  ];
+  assert.equal(threads.length, 12);
+  const state = initHarness({
+    query: "draft a reply to robert about the sign",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+    history: [
+      { role: "user", text: "brief me on the monument sign" },
+      { role: "assistant", text: "The latest note is about the monument sign. Nothing says who is waiting." },
+    ],
+    anchor: {
+      topic: "monument sign",
+      people: ["Robert Hyman"],
+      emails: [robert],
+      subjects: ["From Robert Hyman Regarding Monument Sign-Boundaries"],
+      refs: [`g0:${city}`],
+      fileRefs: [],
+    },
+    priorAnchors: [{
+      topic: "sign",
+      people: ["Robert Hyman"],
+      emails: [robert],
+      subjects: ["Older thread"],
+      refs: [`g0:${quote}`],
+      fileRefs: [],
+    }],
+  });
+  const result = await runToCompletion(state, {
+    tools: {
+      async search(source: SourceKind) {
+        if (source !== "mail") return { ok: true, hits: [] };
+        return {
+          ok: true,
+          hits: threads.map((row) => ({
+            title: row.title,
+            ref: `g0:${row.id}`,
+            date: row.date,
+            from: row.headers.split("\n")[0].replace(/^From:\s*/i, ""),
+            replyTo: robert,
+            headers: row.headers,
+            accountEmail: self,
+            snippet: "monument sign",
+          })),
+        };
+      },
+      async read(_source, ref) {
+        const row = threads.find((item) => `g0:${item.id}` === ref);
+        return {
+          ok: true,
+          title: row?.title || "Thread",
+          date: row?.date,
+          text: `${row?.headers || ""}\nThe message is about the monument sign.`,
+          meta: { gmailThreadId: row?.id, threadRef: String(ref), replyToEmail: robert, accountEmail: self, subject: row?.title },
+        };
+      },
+    },
+    runNamed: async () => { throw new Error("drafts are built in the harness"); },
+    model: async () => ({
+      text: "",
+      toolCalls: [{
+        name: "email_draft",
+        arguments: {
+          to: "chessong@littleelm.gov",
+          subject: "Re: From Robert Hyman Regarding Monument Sign-Boundaries",
+          thread_ref: city,
+          body: "I've reviewed the site plan and the Starbucks style drawing looks great. Please go ahead with it. I look forward to seeing the final design.",
+        },
+      }],
+    }),
+  });
+  if (prevDebug === undefined) delete process.env.HATCH_DRAFT_DEBUG;
+  else process.env.HATCH_DRAFT_DEBUG = prevDebug;
+  const debug = result.emailDraft?.debug;
+  assert.equal(result.emailDraft?.gmailThreadId, quote);
+  assert.equal(debug?.chosenId, quote);
+  assert.equal(debug?.candidates.find((row) => row.id === quote)?.correspondent, "direct");
+  assert.equal(debug?.candidates.find((row) => row.id === city)?.correspondent, "third");
+  assert.ok((debug?.candidates.find((row) => row.id === quote)?.score || 0) > (debug?.candidates.find((row) => row.id === city)?.score || 0));
+  assert.equal(result.emailDraft?.to, robert);
+  assert.doesNotMatch(result.emailDraft?.body || "", /reviewed|looks great|go ahead|look forward|final design/i);
+  assert.match(result.emailDraft?.body || "", /following up/i);
+});
+
+test("a sign brief states the visit once, keeps Nov 25, and does not invent a review or a wait", async () => {
+  const state = initHarness({ query: "who is waiting on who with the sign", connected: ["google"], todayIso: "2026-12-06" });
+  state.plan = [];
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign-Little Elm",
+    text: "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm.\n2026-11-25 10:30–11:30 (10:30 AM–11:30 AM)\nSite visit with Robert Hyman at Little Elm\nDaniel: Proceed. Site plan attached.",
+    score: 0.9,
+  });
+  const result = await runToCompletion(state, {
+    tools: { async search() { return { ok: true, hits: [] }; }, async read() { return { ok: true, text: "" }; } },
+    runNamed: async () => { throw new Error("no tools"); },
+    model: async () => ({
+      text: "They agreed to meet at Little Elm at 10:30. They agreed to meet at Little Elm at 10:30. They agreed to meet at Little Elm at 10:30. Robert is waiting on Daniel. Robert Hyman will proceed with the drawing once the site plan is reviewed. The update is with a site meeting completed.",
+      toolCalls: [],
+    }),
+  });
+  const answer = result.text || "";
+  assert.equal((answer.match(/agreed to meet/gi) || []).length, 1);
+  assert.match(answer, /Nov 25/);
+  assert.match(answer, /10:30 AM/);
+  assert.match(answer, /nothing in the thread says anyone is waiting/i);
+  assert.match(answer, /site plan was already sent/i);
+  assert.doesNotMatch(answer, /reviewed|completed|waiting on/i);
+});

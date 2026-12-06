@@ -434,13 +434,21 @@ const MONTH_DAY = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|ju
 /** A clock or date counts only on a line that states the visit, never on an email Date: header. */
 export function statedVisit(source: string): { place: string; when: string; time: string } {
   const lines = source.split("\n").map((line) => line.trim()).filter((line) => line && !/^date:/i.test(line));
+  const hasDate = (line: string) => new RegExp(`\\b(?:${MONTH_DAY}|20\\d{2}-\\d{2}-\\d{2})\\b`, "i").test(line);
   const stating = lines.filter((line) => /\b(?:see you|let'?s meet|site visit|tomorrow at)\b/i.test(line));
-  const dated = stating.find((line) => new RegExp(`\\b(?:${MONTH_DAY}|20\\d{2}-\\d{2}-\\d{2})\\b`, "i").test(line) && /\b\d{1,2}:\d{2}\b/.test(line));
+  const dated = stating.find((line) => hasDate(line) && /\b\d{1,2}:\d{2}\b/.test(line));
   const line = dated || stating.find((row) => /\b\d{1,2}:\d{2}\b/.test(row)) || "";
-  const time = line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || line.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
-  let when = line.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
+  const dateLine = dated
+    || lines.find((row) => /\bsite visit\b/i.test(row) && hasDate(row))
+    || lines.find((row) => /\b20\d{2}-\d{2}-\d{2}\b/.test(row) && /\b\d{1,2}:\d{2}\b/.test(row))
+    || line;
+  const time = line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0]
+    || dateLine.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0]
+    || line.match(/\b\d{1,2}:\d{2}\b/)?.[0]
+    || "";
+  let when = dateLine.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
   if (!when) {
-    const iso = line.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+    const iso = dateLine.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
     if (iso) when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso[0]}T12:00:00Z`));
   }
   const place = /\blittle elm\b/i.test(`${line}\n${source}`) ? "at Little Elm" : "";
@@ -474,19 +482,29 @@ export function agreedPlans(text: string, source: string): string {
   const visit = statedVisit(source);
   const visitClock = visit.time.match(/\d{1,2}:\d{2}/)?.[0] || "";
   const visitDays = dateKeys(visit.when);
+  const seen = new Set<string>();
+  const keep = (sentence: string) => {
+    const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!key || seen.has(key)) return "";
+    seen.add(key);
+    return sentence;
+  };
   return text.split("\n").map((line) => line.split(/(?<=[.!?])\s+(?=[A-Z])/).map((sentence) => {
-    if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return replacement;
-    if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return replacement;
+    if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return keep(replacement);
+    if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return keep("Nothing in the thread says anyone is waiting.");
+    if (/\b(?:completed|was complete)\b/i.test(sentence) && /\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && !happened) return keep(replacement);
+    if (sent && /\b(?:review(?:ed)?|once the site plan)\b/i.test(sentence) && /\b(?:site plan|drawing|proceed)\b/i.test(sentence)) return keep("The site plan was already sent.");
     if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm|needs? confirming|needs? sending|still needs? to (?:be )?sent|confirm the (?:meeting|visit|details)|tentatively scheduled|pending a (?:site )?(?:meeting|visit))\b/i.test(sentence)) {
-      return sent && /\bsite plan\b/i.test(sentence) ? "The site plan was already sent." : replacement;
+      return keep(sent && /\bsite plan\b/i.test(sentence) ? "The site plan was already sent." : replacement);
     }
     const aboutVisit = /\b(?:meet|visit|agreed)\b/i.test(sentence);
     const clock = sentence.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
     const wrongClock = Boolean(clock && visitClock && clock !== visitClock);
     const wrongDay = visitDays.size > 0 && [...dateKeys(sentence)].some((key) => !visitDays.has(key));
-    if (aboutVisit && (wrongClock || wrongDay)) return replacement;
-    return sentence;
-  }).join(" ")).join("\n");
+    const missingDay = Boolean(visit.when && aboutVisit && !dateKeys(sentence).size && clock);
+    if (aboutVisit && (wrongClock || wrongDay || missingDay)) return keep(replacement);
+    return keep(sentence);
+  }).filter(Boolean).join(" ")).join("\n");
 }
 
 export function dropUngroundedRelations(text: string, source: string): string {

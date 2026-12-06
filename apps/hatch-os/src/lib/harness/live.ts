@@ -30,6 +30,7 @@ import type { ApprovalCard, ChatAttachment, EmailDraftCard, Source, ToolEvent, T
 import { scrubVaultSecrets } from "../vault.ts";
 import { vaultKey } from "../vault-crypto.ts";
 import type { Evidence } from "./context.ts";
+import { answerUsesSource } from "./citations.ts";
 import { openAiTool } from "./system-prompt.ts";
 import type { RunpodChatBody } from "../runpod-jobs.ts";
 import { advance, applyModelOutput, currentStatus, finishRemember, initHarness, type HarnessConfig, type HarnessState, type Lane, type ModelRequest } from "./engine.ts";
@@ -160,14 +161,16 @@ function toolEvents(state: HarnessState): ToolEvent[] {
 }
 
 
-function extractTurnAnchor(state: HarnessState): TurnAnchor | undefined {
-  const used = state.evidence
-    .filter((e) => !e.shallow && e.source !== "memory")
+function extractTurnAnchor(state: HarnessState, answer = ""): TurnAnchor | undefined {
+  const full = state.evidence.filter((e) => !e.shallow && e.source !== "memory");
+  const cited = answer ? full.filter((e) => answerUsesSource(answer, e)) : [];
+  const rest = full
+    .filter((e) => !cited.includes(e))
     .sort((a, b) => {
       if (Math.abs(b.score - a.score) > 0.08) return b.score - a.score;
       return (b.date || "").localeCompare(a.date || "");
-    })
-    .slice(0, 4);
+    });
+  const used = [...cited, ...rest].slice(0, 6);
   if (!used.length) return undefined;
   const people: string[] = [];
   const emails: string[] = [];
@@ -220,7 +223,7 @@ async function finish(
   error = false,
   emailDraft?: EmailDraftCard,
 ): Promise<HarnessTurnResult> {
-  const anchor = !error ? extractTurnAnchor(state.harness) : undefined;
+  const anchor = !error ? extractTurnAnchor(state.harness, text) : undefined;
   const message = {
     ...newChatMessage("assistant", text),
     id: state.messageId,

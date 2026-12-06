@@ -66,6 +66,8 @@ export interface Hit {
   headers?: string;
   /** Tappable source URL (Gmail thread, Drive file, Calendar event). */
   url?: string;
+  /** Mailbox that owns this hit, so a draft can tell a direct reply from a forward. */
+  accountEmail?: string;
 }
 
 export interface SearchResult {
@@ -348,11 +350,11 @@ function addEvidence(state: HarnessState, item: Evidence) {
   const key = `${item.source}:${item.ref || item.title}`.toLowerCase();
   const existing = state.evidence.find((e) => `${e.source}:${e.ref || e.title}`.toLowerCase() === key);
   if (existing) {
-    if (item.text.length > existing.text.length) {
+    // A full read replaces the search snippet even when the snippet's header dump is longer.
+    if (!item.shallow || item.text.length > existing.text.length) {
       const keptFrom = existing.text.match(/^From:.*$/m)?.[0];
-      // A full read can be longer and still drop the search-hit From header. Keep it.
       existing.text = keptFrom && !/^From:/im.test(item.text) && !emailInText(item.text) ? `${keptFrom}\n${item.text}` : item.text;
-      existing.shallow = item.shallow;
+      if (!item.shallow) existing.shallow = false;
     }
     if (item.meta) existing.meta = { ...(existing.meta || {}), ...item.meta };
     if (item.url && !existing.url) existing.url = item.url;
@@ -758,7 +760,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
           const replyLine = hit.replyTo ? `Reply-To: ${hit.replyTo}` : "";
           const headerBlock = [hit.headers, fromLine, replyLine].filter(Boolean).join("\n");
           const reply = hit.replyTo || emailInText(hit.from || "");
-          const searchMeta = reply ? { replyToEmail: reply } : undefined;
+          const searchMeta = reply || hit.accountEmail ? { replyToEmail: reply || undefined, accountEmail: hit.accountEmail } : undefined;
           if (hit.body && hit.body.length > 80) {
             let text = hit.body;
             if (headerBlock && !text.includes(hit.replyTo || hit.from || "\u0000")) text = `${headerBlock}\n${text}`;
@@ -1229,13 +1231,64 @@ function titleTopicHits(title: string, topic: string[]): number {
   return topic.filter((word) => new RegExp(`\\b${word}\\b`, "i").test(title)).length;
 }
 
-/** Higher is a better reply thread. Bulk mail and threads without the person sort last. */
+function mailboxEmails(state: HarnessState): Set<string> {
+  const out = new Set<string>();
+  for (const item of state.evidence) {
+    const acct = item.meta?.accountEmail?.trim().toLowerCase();
+    if (acct) out.add(acct);
+  }
+  return out;
+}
+
+function headerList(block: string, name: string): string[] {
+  const line = block.split("\n").find((row) => new RegExp(`^${name}:`, "i").test(row.trim())) || "";
+  return [...line.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase());
+}
+
+/** direct: the mailbox and the person are on From/To of the same message. third: the person writes someone else and the mailbox is only Cc'd or absent. */
+function correspondentKind(text: string, person: string, self: Set<string>): "direct" | "mixed" | "third" | "none" {
+  if (!person) return "none";
+  const isSelf = (addr: string) => self.has(addr) || [...self].some((own) => own.split("@")[0] && addr.split("@")[0] === own.split("@")[0]);
+  const isPerson = (addr: string) => addressForPerson(addr, person);
+  let direct = 0;
+  let third = 0;
+  const blocks = text.split(/\n(?=From:)/i).filter((block) => /^from:/im.test(block));
+  for (const block of blocks.length ? blocks : [text]) {
+    const from = headerList(block, "from");
+    const to = headerList(block, "to");
+    const cc = headerList(block, "cc");
+    if (!from.length && !to.length && !cc.length) continue;
+    const fromPerson = from.some(isPerson);
+    const toPerson = to.some(isPerson);
+    const fromSelf = from.some(isSelf);
+    const toSelf = to.some(isSelf);
+    if ((fromPerson && toSelf) || (fromSelf && toPerson)) direct += 1;
+    else if ((fromPerson || toPerson || cc.some(isPerson)) && !fromSelf && !toSelf) third += 1;
+  }
+  if (direct && third) return "mixed";
+  if (direct) return "direct";
+  if (third) return "third";
+  return "none";
+}
+
+function correspondentRank(kind: "direct" | "mixed" | "third" | "none"): number {
+  if (kind === "direct") return 2;
+  if (kind === "mixed") return 1;
+  if (kind === "third") return -1;
+  return 0;
+}
+
+/** Higher is a better reply thread. Bulk mail and threads without the person sort last. A direct Daniel↔Robert thread outranks Robert writing the city. */
 function draftHitRank(state: HarnessState, hit: Hit): number {
   const person = askedPerson(state.query);
   if (isBulkText(`${hit.title}\n${hit.headers || ""}\n${hit.snippet || ""}\n${hit.replyTo || ""}`)) return -1;
-  const addrs = headerAddresses({ title: hit.title, text: `${hit.headers || ""}\nFrom: ${hit.from || ""}\nReply-To: ${hit.replyTo || ""}`, meta: hit.replyTo ? { replyToEmail: hit.replyTo } : undefined, source: "mail", id: hit.ref || hit.title, score: 0 });
+  const text = `${hit.headers || ""}\nFrom: ${hit.from || ""}\nReply-To: ${hit.replyTo || ""}`;
+  const addrs = headerAddresses({ title: hit.title, text, meta: hit.replyTo ? { replyToEmail: hit.replyTo, accountEmail: hit.accountEmail } : { accountEmail: hit.accountEmail }, source: "mail", id: hit.ref || hit.title, score: 0 });
   if (person && !addrs.some((addr) => addressForPerson(addr, person))) return -1;
-  return titleTopicHits(hit.title, draftTopicWords(state));
+  const self = mailboxEmails(state);
+  if (hit.accountEmail) self.add(hit.accountEmail.toLowerCase());
+  const corr = correspondentRank(correspondentKind(text, person, self));
+  return corr * 10 + titleTopicHits(hit.title, draftTopicWords(state));
 }
 
 /** Preview QA records why a draft thread was chosen. Production responses omit it. */
@@ -1245,13 +1298,33 @@ export function draftDebugEnabled(): boolean {
   return process.env.VERCEL_ENV === "preview";
 }
 
+function citedThreadIds(state: HarnessState): Set<string> {
+  const blobs = [
+    ...state.history.map((turn) => turn.text),
+    state.earlierSummary || "",
+    ...(state.anchor ? [...state.anchor.refs, ...state.anchor.subjects, ...state.anchor.fileRefs] : []),
+    ...(state.priorAnchors || []).flatMap((anchor) => [...anchor.refs, ...anchor.subjects, ...anchor.fileRefs]),
+  ];
+  const ids = new Set<string>();
+  for (const blob of blobs) {
+    for (const match of blob.matchAll(/\b(?:g\d+:)?([a-f0-9]{10,})\b/gi)) ids.add(match[1].toLowerCase());
+    for (const match of blob.matchAll(/#all\/([a-f0-9]+)/gi)) ids.add(match[1].toLowerCase());
+  }
+  return ids;
+}
+
 function citedEarlier(state: HarnessState, item: Evidence): boolean {
-  const id = item.meta?.gmailThreadId || item.ref?.split(":").pop() || "";
+  const id = (item.meta?.gmailThreadId || item.ref?.split(":").pop() || "").toLowerCase();
+  // Source chips and earlier turns store g0:<id>. The answer text often never contains the id.
+  if (id && citedThreadIds(state).has(id)) return true;
   const title = item.title.replace(/^re:\s*/i, "").trim().toLowerCase();
-  const blob = state.history.map((turn) => turn.text).join("\n").toLowerCase();
-  const refs = [...(state.anchor?.refs || []), ...(state.anchor?.subjects || []).map((s) => s.toLowerCase())];
-  if (id && (blob.includes(id) || refs.some((ref) => ref === item.ref || ref.endsWith(id)))) return true;
-  return title.length > 16 && (blob.includes(title) || refs.some((ref) => ref.includes(title)));
+  const blob = [
+    ...state.history.map((turn) => turn.text),
+    state.earlierSummary || "",
+    ...(state.anchor?.subjects || []),
+    ...(state.priorAnchors || []).flatMap((anchor) => anchor.subjects),
+  ].join("\n").toLowerCase();
+  return title.length > 16 && blob.includes(title);
 }
 
 /**
@@ -1265,25 +1338,27 @@ function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): E
   const mail = state.evidence.filter((item) => item.source === "mail" && !isBulkMail(item));
   const eligible = person ? mail.filter((item) => headerAddresses(item).some((addr) => addressForPerson(addr, person))) : mail;
   const topic = draftTopicWords(state);
+  const self = mailboxEmails(state);
   const titleHits = (item: Evidence) => titleTopicHits(item.title, topic);
-  const ranked = [...eligible].sort((a, b) => titleHits(b) - titleHits(a) || (b.date || "").localeCompare(a.date || ""));
-  const citedPool = person ? eligible.filter((item) => citedEarlier(state, item)) : [];
-  const cited = [...citedPool].sort((a, b) => titleHits(b) - titleHits(a) || (b.date || "").localeCompare(a.date || ""))[0];
-  const chosen = cited || ranked[0];
+  const dateNum = (item: Evidence) => Number((item.date || "").slice(0, 10).replace(/-/g, "")) || 0;
+  const kindOf = (item: Evidence) => correspondentKind(item.text, person, self);
+  const scoreOf = (item: Evidence) => (citedEarlier(state, item) ? 1_000_000 : 0) + correspondentRank(kindOf(item)) * 10_000 + titleHits(item) * 100 + dateNum(item) / 1e8;
+  const ranked = [...eligible].sort((a, b) => scoreOf(b) - scoreOf(a));
+  const chosen = ranked[0];
   if (chosen && !state.searched.some((line) => line.startsWith("draft-thread:"))) {
     state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
   }
   if (draftDebugEnabled()) {
-    const scoreOf = (item: Evidence) => titleHits(item) * 1000 + Number((item.date || "").replace(/-/g, "") || 0) / 1e8;
     state.draftDebug = {
       candidates: state.evidence.filter((item) => item.source === "mail").map((item) => ({
         id: item.meta?.gmailThreadId || item.ref?.split(":").pop() || item.ref || "",
         title: item.title,
-        score: Math.round(scoreOf(item) * 1000) / 1000,
+        score: Math.round(scoreOf(item) * 10000) / 10000,
         shallow: Boolean(item.shallow),
         bulk: isBulkMail(item),
         hasAddress: !person || headerAddresses(item).some((addr) => addressForPerson(addr, person)),
         cited: citedEarlier(state, item),
+        correspondent: kindOf(item),
       })),
       chosenId: chosen ? (chosen.meta?.gmailThreadId || chosen.ref?.split(":").pop() || "") : undefined,
       drops: state.draftDebug?.drops || [],
@@ -1316,7 +1391,7 @@ function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
-const DRAFT_COMMITMENT = /\b(?:sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach)\b/i;
+const DRAFT_COMMITMENT = /\b(?:sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|go ahead|look forward|looking forward|final design|i approve|approved the)\b/gi;
 
 /** Drop money, payment, or meeting commitments the chosen thread and the user's ask do not state. */
 function draftBodyFromThread(body: string, thread: string, ask: string): { body: string; drops: string[] } {
@@ -1333,10 +1408,19 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
     const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
     if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return reject(sentence.trim());
     if (/\b(?:pick up|looking forward|new opening)\b/.test(low) && !/\b(?:pick up|looking forward|new opening)\b/.test(src)) return reject(sentence.trim());
-    if (DRAFT_COMMITMENT.test(low) && !DRAFT_COMMITMENT.test(src)) return reject(sentence.trim());
+    const invented = [...low.matchAll(DRAFT_COMMITMENT)].map((match) => match[0].toLowerCase());
+    if (invented.some((phrase) => !src.includes(phrase))) return reject(sentence.trim());
     return true;
   });
-  return { body: kept.join(" ").trim(), drops };
+  const keptBody = kept.join(" ").trim();
+  if (keptBody && !/^(?:hi|hello|hey)\b[,!.\s]*$/i.test(keptBody)) return { body: keptBody, drops };
+  const who = askedPerson(ask);
+  const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
+  const subject = ask.replace(/^.*\b(?:about|regarding|on)\s+/i, "").replace(/[?.!]+$/g, "").trim();
+  const neutral = name
+    ? `Hi ${name}, following up${subject && subject.length < 80 ? ` on ${subject}` : ""}.`
+    : "Following up.";
+  return { body: neutral, drops };
 }
 
 function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>): EmailDraftCard {
@@ -1399,8 +1483,9 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
     const rawToArg = typeof draftCall.arguments?.to === "string" ? draftCall.arguments.to : "";
     const person = askedPerson(state.query) || askedPerson(`to ${rawToArg}`);
     const personMail = person ? state.evidence.filter((item) => item.source === "mail" && threadMentionsPerson(item, person)) : [];
-    const unread = personMail.filter((item) => item.shallow && item.ref);
+    const unread = personMail.filter((item) => item.shallow && item.ref && !state.searched.includes(`draft-read:${item.ref}`));
     if (person && !personMail.some((item) => !item.shallow) && unread.length) {
+      for (const item of unread.slice(0, 3)) state.searched.push(`draft-read:${item.ref}`);
       state.plan.unshift(...unread.slice(0, 3).map((item) => ({ op: "read" as const, source: "mail" as const, ref: item.ref || "", title: item.title, score: item.score })));
       state.phase = "gather";
       return;

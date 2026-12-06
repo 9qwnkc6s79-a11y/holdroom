@@ -325,6 +325,7 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
           from: gmailHeader(last.payload, "From"),
           replyTo: replyTo || undefined,
           headers,
+          accountEmail: account.email,
           snippet: `${meta.messages!.length} message(s). Latest: ${last.snippet || ""}`.slice(0, 240),
           url: gmailThreadUrl(threadId, account.email),
         });
