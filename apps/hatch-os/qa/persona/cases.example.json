@@ -12,8 +12,14 @@
     { "id": "sample-notfound", "turns": [
       { "ask": "did anyone email about the zeppelin rental", "kind": "notfound", "forbid": ["\\$\\d"] }
     ]},
+    { "id": "sign-draft", "turns": [
+      { "ask": "draft a reply to robert about the sign", "kind": "draft", "facts": ["robert@lnssigns.com"], "forbid": ["hyman\\.com", "xtrachef", "noreply"] }
+    ]},
+    { "id": "tacos-invoice", "turns": [
+      { "ask": "do i owe tacos y rocky anything", "kind": "lookup", "facts": ["753\\.75", "1922", "Prosper", "514\\.20", "1923", "Little Elm", "560\\.25", "1939", "672\\.00", "1940"], "forbid": ["hyman\\.com"] }
+    ]},
     { "id": "schedule-2", "turns": [
-      { "ask": "am i free Friday December 4 afternoon", "kind": "schedule", "facts": ["Shankle", "1:00", "Heather", "7:00"], "forbid": ["Ev Homeschool", "\\bfree\\b", "9:00 AM"] }
+      { "ask": "am i free Friday December 4 afternoon", "kind": "schedule", "facts": ["Griffith", "2:00", "2:30"], "forbid": ["Shankle", "Ev Homeschool", "7979 Inwood", "eventedit"] }
     ]}
   ]
 }

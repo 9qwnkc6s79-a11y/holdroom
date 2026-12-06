@@ -509,7 +509,13 @@ function claimsFree(text: string): boolean {
 }
 
 function eventSpan(line: string): { start: number; end: number; title: string; timed: boolean } {
-  const title = (line.split("—").pop() || line).replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s.+$/i, "").replace(/\(cancelled, not busy\)/gi, "").trim();
+  const title = (line.split("—").pop() || line)
+    .replace(/\s*\(with [^)]*\)/gi, "")
+    .replace(/\s@\s.+$/i, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\(cancelled, not busy\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
   const m = line.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
   if (!m) return { start: 0, end: 0, title, timed: false };
   const toMin = (h: string, min: string) => Number(h) * 60 + Number(min);
@@ -526,7 +532,7 @@ function bareAddress(line: string): boolean {
 function eventKey(line: string): string {
   const ev = eventSpan(line);
   const wall = line.match(/(\d{1,2}:\d{2}\s*[AP]\.?M\.?)/i)?.[1]?.toLowerCase().replace(/\s+/g, "") || String(ev.start);
-  return `${ev.title.toLowerCase().replace(/\s+/g, " ")}|${wall}`;
+  return `${ev.title.toLowerCase().replace(/\s+/g, " ").trim()}|${ev.timed ? ev.start : wall}`;
 }
 
 /** Afternoon asks keep events that run past noon. Morning-only events stay out. A cancelled or free event is not busy. Same event from two accounts is listed once. */
@@ -543,7 +549,8 @@ function calendarLinesForAsk(lines: string[], query: string): { busy: string[]; 
     const key = eventKey(line);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (afternoon && ev.timed && ev.end <= 12 * 60 && ev.start < 12 * 60) continue;
+    // Afternoon is noon to 6 PM. A 9:30 breakfast and a 7 PM party are outside it.
+    if (afternoon && ev.timed && (ev.end <= 12 * 60 || ev.start >= 18 * 60)) continue;
     const cleaned = line.replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s[^—\n]+$/i, "").replace(/[ \t]+/g, " ").trim();
     if (/\(cancelled, not busy\)|\bcancelled by\b/i.test(cleaned)) cancelled.push(cleaned);
     else busy.push(cleaned);
@@ -630,7 +637,8 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       state.sourceErrors.push({ source, ...err });
     }
   };
-  const maxReads = state.intent.kind === "status_brief" ? state.config.maxReadsPerSource : Math.min(state.config.maxReadsPerSource, 3);
+  const oweAsk = /\b(?:owe|invoices?)\b/i.test(state.query);
+  const maxReads = oweAsk ? 8 : state.intent.kind === "status_brief" ? state.config.maxReadsPerSource : Math.min(state.config.maxReadsPerSource, 3);
 
   while (state.phase === "gather" && state.plan.length) {
     if (deps.outOfTime?.()) return { kind: "yield" };
@@ -727,7 +735,19 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         const rankedHits = res.hits
           .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor, newestDate) }))
           .sort((a, b) => b.score - a.score);
-        rankedHits.slice(0, 6).forEach(({ hit, score }) => {
+        const orderedHits = oweAsk
+          ? [...rankedHits].sort((a, b) => {
+              const invoice = (title: string) => /invoice waiting|you paid an invoice|#\s*\d{3,}/i.test(title) ? 0 : 1;
+              return invoice(a.hit.title) - invoice(b.hit.title) || b.score - a.score;
+            })
+          : rankedHits;
+        const seenInvoice = new Set<string>();
+        orderedHits.slice(0, oweAsk ? 16 : 6).forEach(({ hit, score }) => {
+          const invoiceId = hit.title.match(/#\s*(\d{3,})/)?.[1] || "";
+          if (oweAsk && invoiceId) {
+            if (seenInvoice.has(invoiceId)) return;
+            seenInvoice.add(invoiceId);
+          }
           const fromLine = hit.from ? `From: ${hit.from}` : "";
           const replyLine = hit.replyTo ? `Reply-To: ${hit.replyTo}` : "";
           const reply = hit.replyTo || emailInText(hit.from || "");
@@ -1151,6 +1171,47 @@ function namedAddresses(state: HarnessState): NamedAddress[] {
   return out;
 }
 
+function threadMentionsPerson(item: Evidence, person: string): boolean {
+  if (!person) return false;
+  return new RegExp(`\\b${person}\\b`, "i").test(`${item.title}\n${item.text}\n${item.meta?.replyToEmail || ""}`);
+}
+
+function humanReplyOn(item: Evidence): string {
+  const addr = (item.meta?.replyToEmail || "").trim();
+  return addr && !isUnusableAddress(addr) ? addr : "";
+}
+
+/**
+ * A draft with no thread ref used to take the highest-scoring mail hit.
+ * That picked an xtraCHEF noreply notice over Robert's sign thread.
+ * Prefer a thread that names the person and the topic, and record which one.
+ */
+function selectDraftMail(state: HarnessState, rawRef: string, rawTo: string): Evidence | undefined {
+  const mail = state.evidence.filter((item) => item.source === "mail" && !item.shallow);
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const topic = state.query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 3 && !/^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your)$/.test(word) && word !== person);
+  const byRef = mail.find((item) => rawRef && (item.ref === rawRef || item.meta?.threadRef === rawRef || item.meta?.gmailThreadId === rawRef));
+  const ranked = mail
+    .map((item) => {
+      const hay = `${item.title}\n${item.text}`.toLowerCase();
+      const namesPerson = threadMentionsPerson(item, person);
+      const noreplyOnly = /\bno-?reply@/.test(hay) && !namesPerson;
+      let score = namesPerson ? 5 : 0;
+      for (const word of topic) if (hay.includes(word)) score += 1;
+      if (humanReplyOn(item)) score += 2;
+      if (noreplyOnly) score = -1;
+      if (person && !namesPerson) score -= 3;
+      return { item, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  const chosen = byRef || ranked.find((row) => row.score > 0)?.item;
+  if (chosen) state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
+  return chosen;
+}
+
 /** A reply to Robert goes to Robert's address, never a placeholder and never someone else's thread. */
 function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   const people = namedAddresses(state);
@@ -1181,15 +1242,14 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
   const rawSubject = str(args.subject);
   const rawBody = str(args.body || args.text);
   const rawRef = str(args.thread_ref || args.threadRef || args.ref);
-  const mailEvidence = state.evidence
-    .filter((e) => e.source === "mail" && !e.shallow)
-    .sort((a, b) => b.score - a.score);
   const matched =
-    mailEvidence.find((e) => rawRef && (e.ref === rawRef || e.meta?.threadRef === rawRef || e.meta?.gmailThreadId === rawRef)) ||
-    mailEvidence.find((e) => rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
-    mailEvidence.find((e) => state.anchor?.refs?.includes(e.ref || "")) ||
-    mailEvidence[0];
-  const resolvedTo = resolveDraftAddress(rawTo, state);
+    selectDraftMail(state, rawRef, rawTo) ||
+    state.evidence.find((e) => e.source === "mail" && !e.shallow && rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
+    state.evidence.find((e) => e.source === "mail" && !e.shallow && state.anchor?.refs?.includes(e.ref || ""));
+  const threadAddr = matched ? humanReplyOn(matched) : "";
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const addrMatchesPerson = !person || threadAddr.toLowerCase().includes(person);
+  const resolvedTo = threadAddr && addrMatchesPerson ? threadAddr : resolveDraftAddress(rawTo, state);
   const body = rawBody && resolvedTo ? rawBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : rawBody;
   const fallbackSub = matched?.meta?.subject || matched?.title || state.anchor?.subjects?.[0] || "";
   const resolvedSubject = rawSubject || (fallbackSub ? (/^re:/i.test(fallbackSub) ? fallbackSub : `Re: ${fallbackSub}`) : "");
@@ -1402,9 +1462,29 @@ function invoiceGrounding(state: HarnessState, text: string): string {
   return cleaned;
 }
 
+function replaceEventEditLinks(text: string, evidence: Evidence[]): string {
+  const links: { title: string; url: string }[] = [];
+  for (const item of evidence) {
+    if (item.source !== "calendar") continue;
+    for (const line of item.text.split("\n")) {
+      const url = line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)>.,]+$/, "");
+      if (!url || /eventedit/i.test(url)) continue;
+      const title = eventSpan(line).title;
+      if (title) links.push({ title, url });
+    }
+    if (item.url && !/eventedit/i.test(item.url)) links.push({ title: item.title, url: item.url });
+  }
+  return text.replace(/https?:\/\/(?:www\.)?calendar\.google\.com\/calendar\/[^\s)]*eventedit[^\s)]*/gi, () => {
+    const hay = text.toLowerCase();
+    const hit = links.find((link) => hay.includes(link.title.toLowerCase().slice(0, Math.min(24, link.title.length))));
+    return hit?.url || links[0]?.url || "";
+  });
+}
+
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {
+    text = replaceEventEditLinks(text, state.evidence);
     text = dropUngroundedRelations(text, state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n"));
   }
   if (!draft) {

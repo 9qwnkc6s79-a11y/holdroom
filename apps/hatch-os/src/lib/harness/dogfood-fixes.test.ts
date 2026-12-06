@@ -353,10 +353,11 @@ test("availability gather lists calendar events and never says free on an empty 
             ok: true,
             hits: [
               { title: "Ev Homeschool", date: "2026-12-04", body: "2026-12-04 09:00–12:00 (9:00 AM–12:00 PM) — Ev Homeschool" },
-              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle" },
-              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle (with Daniel Keene)" },
+              { title: " Video interview with JORDAN GRIFFITH for General Manager - Restaurant ", date: "2026-12-04", body: "2026-12-04 14:00–14:30 (2:00 PM–2:30 PM) — Video interview with JORDAN GRIFFITH for General Manager - Restaurant" },
+              { title: " Video interview with JORDAN GRIFFITH for General Manager - Restaurant ", date: "2026-12-04", body: "2026-12-04 14:00–14:30 (2:00 PM–2:30 PM) — Video interview with JORDAN GRIFFITH for General Manager - Restaurant (with no-reply@indeed.com)" },
+              { title: "Phone Call with Daniel Keene Boundaries Coffee", date: "2026-12-04", body: "2026-12-04 14:30–15:00 (2:30 PM–3:00 PM) — Phone Call with Daniel Keene Boundaries Coffee" },
+              { title: "Phone Call with Daniel Keene Boundaries Coffee", date: "2026-12-04", body: "2026-12-04 14:30–15:00 (2:30 PM–3:00 PM) — Phone Call with Daniel Keene Boundaries Coffee (with ealtemus@sandsig.com)" },
               { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party" },
-              { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party (with Daniel Keene) @ Patio" },
             ],
           };
         },
@@ -366,12 +367,12 @@ test("availability gather lists calendar events and never says free on an empty 
       model: async () => { throw new Error("must not ask the model whether you are free"); },
     },
   );
-  assert.match(withEvents.text, /Shankle/);
-  assert.match(withEvents.text, /1:00 PM–1:30 PM/);
-  assert.match(withEvents.text, /Heather party/);
-  assert.equal(withEvents.text.match(/Shankle/g)?.length, 1);
-  assert.equal(withEvents.text.match(/Heather party/g)?.length, 1);
-  assert.doesNotMatch(withEvents.text, /Ev Homeschool|9:00 AM/);
+  assert.match(withEvents.text, /JORDAN GRIFFITH/);
+  assert.match(withEvents.text, /2:00 PM–2:30 PM/);
+  assert.match(withEvents.text, /Phone Call/);
+  assert.equal(withEvents.text.match(/JORDAN GRIFFITH/g)?.length, 1);
+  assert.equal(withEvents.text.match(/Phone Call/g)?.length, 1);
+  assert.doesNotMatch(withEvents.text, /Ev Homeschool|9:00 AM|Heather party|7:00 PM|Shankle/);
   assert.doesNotMatch(withEvents.text, /\bfree\b/i);
   assert.doesNotMatch(withEvents.text, /not in your sources/);
   assert.ok(sourcesUsedInAnswer(withEvents.text, withEvents.state.evidence).some((source) => source.room === "Calendar"));
@@ -427,26 +428,26 @@ test("drafts do not keep a placeholder recipient when the thread has a real addr
     id: "m1",
     source: "mail",
     title: "Quote For Monument Sign",
-    text: "From: Robert Hyman <robert@hyman.com>\nThe quote is $21,695.",
+    text: "From: Robert Hyman <robert@lnssigns.com>\nThe quote is $21,695.",
     score: 0.9,
-    meta: { replyToEmail: "robert@hyman.com", subject: "Quote For Monument Sign" },
+    meta: { replyToEmail: "robert@lnssigns.com", subject: "Quote For Monument Sign" },
   });
   applyModelOutput(state, {
     text: "",
     toolCalls: [{ name: "email_draft", arguments: { to: "robert@example.com", subject: "Re: sign", body: "Hi Robert, following up. Reach me at robert@example.com." } }],
   });
-  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.equal(state.emailDraft?.to, "robert@lnssigns.com");
   assert.doesNotMatch(state.emailDraft?.body || "", /example\.com/i);
 });
 
 test("a Gmail thread's SES Reply-To does not beat Robert's From address", () => {
   assert.equal(
-    chooseHumanReply([{ from: "Robert Hyman <robert@hyman.com>", replyTo: "0100018abc123@email.amazonses.com" }]),
-    "robert@hyman.com",
+    chooseHumanReply([{ from: "Robert Hyman <robert@lnssigns.com>", replyTo: "0100018abc123@email.amazonses.com" }]),
+    "robert@lnssigns.com",
   );
   assert.equal(
-    chooseHumanReply([{ from: "Robert Hyman <0100018abc123@email.amazonses.com>", sender: "robert@hyman.com", replyTo: "0100018abc123@email.amazonses.com" }]),
-    "robert@hyman.com",
+    chooseHumanReply([{ from: "Robert Hyman <0100018abc123@email.amazonses.com>", sender: "robert@lnssigns.com", replyTo: "0100018abc123@email.amazonses.com" }]),
+    "robert@lnssigns.com",
   );
 });
 
@@ -467,7 +468,7 @@ test("SES reply-to is never the draft recipient when Robert's own address is on 
       "The starbucks style drawing is attached.",
       "",
       "Robert Hyman",
-      "robert@hyman.com",
+      "robert@lnssigns.com",
     ].join("\n"),
     score: 0.9,
     meta: { replyToEmail: "0100018abc123@email.amazonses.com", subject: "Starbucks style drawing" },
@@ -476,26 +477,26 @@ test("SES reply-to is never the draft recipient when Robert's own address is on 
     text: "",
     toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks style drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
   });
-  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.equal(state.emailDraft?.to, "robert@lnssigns.com");
   assert.doesNotMatch(state.emailDraft?.to || "", /amazonses/i);
 });
 
 test("a reply to Robert uses his address when Daniel wrote last and Robert's From is only a nested header or a mailto", () => {
   const reply = chooseHumanReply(
     [
-      { from: "Daniel Keene <daniel@boundariescoffee.com>", to: "Robert Hyman <robert@hyman.com>" },
+      { from: "Daniel Keene <daniel@boundariescoffee.com>", to: "Robert Hyman <robert@lnssigns.com>" },
       { from: "Robert Hyman <0100018abc123@email.amazonses.com>", replyTo: "0100018abc123@email.amazonses.com", to: "Daniel Keene <daniel@boundariescoffee.com>" },
       { from: "Daniel Keene <daniel@boundariescoffee.com>", to: "Daniel Keene <daniel@boundariescoffee.com>", replyTo: "0100018abc123@email.amazonses.com" },
     ],
     ["daniel@boundariescoffee.com"],
   );
-  assert.equal(reply, "robert@hyman.com");
+  assert.equal(reply, "robert@lnssigns.com");
   const nested = gmailHeader(
-    { parts: [{ headers: [{ name: "From", value: "Robert Hyman <robert@hyman.com>" }] }] },
+    { parts: [{ headers: [{ name: "From", value: "Robert Hyman <robert@lnssigns.com>" }] }] },
     "From",
   );
-  assert.equal(chooseHumanReply([{ from: nested }], ["daniel@boundariescoffee.com"]), "robert@hyman.com");
-  assert.match(htmlToText('<a href="mailto:robert@hyman.com">Robert Hyman</a>'), /robert@hyman.com/);
+  assert.equal(chooseHumanReply([{ from: nested }], ["daniel@boundariescoffee.com"]), "robert@lnssigns.com");
+  assert.match(htmlToText('<a href="mailto:robert@lnssigns.com">Robert Hyman</a>'), /robert@lnssigns.com/);
 
   const state = initHarness({
     query: "draft a reply to robert saying go ahead with the starbucks style drawing",
@@ -510,7 +511,7 @@ test("a reply to Robert uses his address when Daniel wrote last and Robert's Fro
       "From: Daniel Keene <daniel@boundariescoffee.com>",
       "To: Daniel Keene <daniel@boundariescoffee.com>",
       "Reply-To: 0100018abc123@email.amazonses.com",
-      htmlToText('<p>Robert Hyman<br><a href="mailto:robert@hyman.com">email</a></p>'),
+      htmlToText('<p>Robert Hyman<br><a href="mailto:robert@lnssigns.com">email</a></p>'),
     ].join("\n"),
     score: 0.9,
     meta: { accountEmail: "daniel@boundariescoffee.com", replyToEmail: "daniel@boundariescoffee.com", subject: "Starbucks style drawing" },
@@ -519,7 +520,7 @@ test("a reply to Robert uses his address when Daniel wrote last and Robert's Fro
     text: "",
     toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks style drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
   });
-  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.equal(state.emailDraft?.to, "robert@lnssigns.com");
 
   const onlySelf = initHarness({
     query: "draft a reply to robert saying go ahead with the starbucks style drawing",
@@ -538,7 +539,7 @@ test("a reply to Robert uses his address when Daniel wrote last and Robert's Fro
     text: "",
     toolCalls: [{ name: "email_draft", arguments: { to: "daniel@boundariescoffee.com", subject: "Re: drawing", body: "Hi Robert, go ahead." } }],
   });
-  assert.equal(onlySelf.emailDraft?.to, "robert@hyman.com");
+  assert.equal(onlySelf.emailDraft?.to, "robert@lnssigns.com");
   assert.doesNotMatch(onlySelf.emailDraft?.to || "", /boundariescoffee|amazonses/i);
 });
 
@@ -554,7 +555,7 @@ test("a reply to Robert keeps his address when the read drops the From header", 
             hits: [{
               title: "Starbucks style drawing",
               ref: "g0:thread-robert",
-              from: '"Robert Hyman" <robert@hyman.com>',
+              from: '"Robert Hyman" <robert@lnssigns.com>',
               snippet: "3 message(s). Latest: the starbucks style drawing is ready for a yes",
             }],
           };
@@ -574,7 +575,7 @@ test("a reply to Robert keeps his address when the read drops the From header", 
       }),
     },
   );
-  assert.equal(result.emailDraft?.to, "robert@hyman.com");
+  assert.equal(result.emailDraft?.to, "robert@lnssigns.com");
   assert.match(result.emailDraft?.body || "", /Hi Robert/);
 });
 
@@ -597,16 +598,16 @@ test("a reply to Robert is not addressed to someone else on another thread", () 
       id: "m-robert",
       source: "mail",
       title: "Quote For Monument Sign",
-      text: "From: Robert Hyman <robert@hyman.com>\nStarbucks style drawing is ready for a yes.",
+      text: "From: Robert Hyman <robert@lnssigns.com>\nStarbucks style drawing is ready for a yes.",
       score: 0.7,
-      meta: { replyToEmail: "robert@hyman.com", subject: "Quote For Monument Sign" },
+      meta: { replyToEmail: "robert@lnssigns.com", subject: "Quote For Monument Sign" },
     },
   );
   applyModelOutput(state, {
     text: "",
     toolCalls: [{ name: "email_draft", arguments: { to: "julia@sound-machine.com", subject: "Re: drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
   });
-  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.equal(state.emailDraft?.to, "robert@lnssigns.com");
   assert.match(state.emailDraft?.body || "", /Hi Robert/);
   assert.doesNotMatch(`${state.emailDraft?.to} ${state.emailDraft?.body}`, /julia@sound-machine\.com/i);
 });
@@ -685,7 +686,7 @@ test("a long statement still lists every open invoice, and a paid one is called 
     "Invoice #1800",
     "Total: $40.00",
     "Prosper",
-    "Status: Paid",
+    "You paid an invoice!",
   ].join("\n");
   const text = mailTextForModel(`${head}\n${"note ".repeat(2000)}\n${tail}`);
   assert.match(text, /Invoice #1922 \| \$753.75 \| Prosper \| open/);
@@ -743,7 +744,7 @@ test("Friday December 4 afternoon drops a morning address line and does not trea
   applyModelOutput(state, { text: "7979 Inwood Rd, Ste 121, Dallas, TX 75209\nYou are busy with the cancelled interview.", toolCalls: [] }, "answer");
   assert.doesNotMatch(state.answer || "", /7979 Inwood|Breakfast/);
   assert.match(state.answer || "", /Video interview with Jordan/);
-  assert.match(state.answer || "", /Heather party/);
+  assert.doesNotMatch(state.answer || "", /Heather party|7:00 PM/);
   assert.match(state.answer || "", /Cancelled, not busy/);
   assert.match(state.answer || "", /CANCELLED by candidate/);
   const busy = (state.answer || "").split("Cancelled, not busy")[0];
@@ -796,6 +797,140 @@ test("a sign brief does not show scraped amount residue", () => {
   assert.match(state.answer || "", /\$21,695/);
   assert.doesNotMatch(state.answer || "", /Amounts in what I read/);
   assert.doesNotMatch(state.answer || "", /\$80,539|\$71,280/);
+});
+
+test("a reply to Robert about the sign uses his thread, not a newer noreply notice", () => {
+  const state = initHarness({
+    query: "draft a reply to robert about the sign saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  state.evidence.push(
+    {
+      id: "xtra",
+      source: "mail",
+      title: "xtraCHEF QuickBooks Sales Journal Sync Status for Boundaries Coffee",
+      ref: "g0:1a2490875a6110aa",
+      text: "From: noreply@xtrachef-notification.com\nTo: daniel@boundariescoffee.com\nQuickBooks sync finished.",
+      score: 0.99,
+      meta: { threadRef: "g0:1a2490875a6110aa", gmailThreadId: "1a2490875a6110aa", accountEmail: "daniel@boundariescoffee.com", subject: "xtraCHEF QuickBooks Sales Journal Sync Status" },
+    },
+    {
+      id: "sign",
+      source: "mail",
+      title: "Quote For Monument Sign-Little Elm",
+      ref: "g0:1a20de84a50e3ce0",
+      text: "From: Daniel Keene <daniel@boundariescoffee.com>\nTo: Robert Hyman <robert@lnssigns.com>\nSite plan attached. Starbucks style drawing.",
+      score: 0.4,
+      meta: {
+        threadRef: "g0:1a20de84a50e3ce0",
+        gmailThreadId: "1a20de84a50e3ce0",
+        replyToEmail: "robert@lnssigns.com",
+        accountEmail: "daniel@boundariescoffee.com",
+        subject: "Quote For Monument Sign-Little Elm",
+      },
+    },
+  );
+  applyModelOutput(state, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
+  });
+  assert.equal(state.emailDraft?.to, "robert@lnssigns.com");
+  assert.equal(state.emailDraft?.threadRef, "g0:1a20de84a50e3ce0");
+  assert.match(state.searched.join("\n"), /draft-thread: g0:1a20de84a50e3ce0 Quote For Monument Sign-Little Elm/);
+  assert.doesNotMatch(state.emailDraft?.threadRef || "", /1a2490875a6110aa/);
+  assert.doesNotMatch(state.emailDraft?.to || "", /hyman\.com|xtrachef|noreply/i);
+});
+
+test("Square invoice HTML supplies the store and number the short plain part leaves out", () => {
+  const plain = "Hello Daniel Keene, You have received an invoice of $753.75 from Tacos Y Rocky. Pay at: https://squareup.com/pay/example";
+  const html = [
+    "Tacos y Rocky Invoice - Prosper 11/23/2026",
+    "Boundaries Coffee - Prosper",
+    "You have an invoice waiting (#1922)",
+    "Overdue since November 25, 2026",
+    "Total Due $753.75",
+  ].join("\n");
+  const body = pickRicherBody(plain, html);
+  assert.match(body, /#1922/);
+  assert.match(body, /Prosper/);
+  assert.match(body, /Overdue since November 25/);
+  const text = mailTextForModel(body);
+  assert.match(text, /Invoice #1922 \| \$753\.75 \| Prosper \| open/);
+  const receipt = mailTextForModel("You paid an invoice! (#1771)\nProsper\nTotal $100.00");
+  assert.match(receipt, /Invoice #1771 \| \$100\.00 \| Prosper \| paid/);
+  const labeledPaid = mailTextForModel("Invoice #1800\nTotal: $40.00\nProsper\nStatus: Paid");
+  assert.match(labeledPaid, /\| open/);
+  assert.doesNotMatch(labeledPaid, /\| paid/);
+});
+
+test("an owe ask reads each open Square invoice once, including reminders past the first eight threads", async () => {
+  const titles = [
+    "You have an invoice waiting (#1940)",
+    "You have an invoice waiting (#1940)",
+    "You have an invoice waiting (#1939)",
+    "Tacos y Rocky Invoices - Prosper 11/23 & 11/30",
+    "Tacos y Rocky Invoices - Little Elm 11/23 & 11/30",
+    "pack prosper",
+    "pack little elm",
+    "You have an invoice waiting (#1923)",
+    "You have an invoice waiting (#1922)",
+    "You paid an invoice! (#1771)",
+  ];
+  const reads: string[] = [];
+  const state = initHarness({ query: "do i owe tacos y rocky anything", connected: ["google"], todayIso: "2026-12-06" });
+  await advance(state, {
+    tools: {
+      async search(source: SourceKind) {
+        if (source !== "mail") return { ok: true, hits: [] };
+        return { ok: true, hits: titles.map((title, i) => ({ title, ref: `g0:${i}`, snippet: "Tacos Y Rocky invoice" })) };
+      },
+      async read(_source, ref) {
+        reads.push(String(ref));
+        const title = titles[Number(String(ref).split(":")[1])] || "Invoice";
+        return { ok: true, title, text: `${title}\nTotal Due $10.00\nProsper\nOverdue since November 25, 2026. `.repeat(4) };
+      },
+    },
+    runNamed: async () => { throw new Error("no tools"); },
+  });
+  const readTitles = reads.map((ref) => titles[Number(ref.split(":")[1])]);
+  for (const id of ["1940", "1939", "1923", "1922"]) assert.ok(readTitles.some((title) => title.includes(`#${id}`)), id);
+  assert.equal(readTitles.filter((title) => title.includes("#1940")).length, 1);
+});
+
+test("a planned site visit is not reported as a meeting that already happened, and calendar links stay real", () => {
+  const visit = formatCalendarHit({
+    id: "visit",
+    summary: "Site visit with Robert Hyman",
+    htmlLink: "https://www.google.com/calendar/event?eid=qfc6ljvdkbmq4obsohpvfokvms",
+    start: { dateTime: "2026-11-25T10:30:00-06:00" },
+    end: { dateTime: "2026-11-25T11:30:00-06:00" },
+  });
+  const state = initHarness({ query: "brief me on the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+  state.evidence.push(
+    {
+      id: "m1",
+      source: "mail",
+      title: "Quote For Monument Sign-Little Elm",
+      text: "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm. The quote is $23,484.84 with tax, $21,695 installed.",
+      score: 0.9,
+    },
+    {
+      id: "cal",
+      source: "calendar",
+      title: "Site visit with Robert Hyman",
+      url: visit.url,
+      text: `${visit.body}\nAfter this meeting he will measure and photograph the front at Prosper.`,
+      score: 0.8,
+    },
+  );
+  applyModelOutput(state, {
+    text: "You met Robert in person at Little Elm on November 25. The quote is $23,484.84. [Site visit](https://calendar.google.com/calendar/u/0/r/eventedit?text=Site%20visit&dates=20261125T103000).",
+    toolCalls: [],
+  }, "answer");
+  assert.match(state.answer || "", /\$23,484\.84/);
+  assert.doesNotMatch(state.answer || "", /you met|in person|eventedit/i);
+  assert.match(state.answer || "", /calendar\/event\?eid=qfc6ljvdkbmq4obsohpvfokvms/);
 });
 
 test("a status brief that already read its threads writes once instead of starting another tool round", async () => {

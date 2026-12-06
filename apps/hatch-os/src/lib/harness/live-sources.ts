@@ -199,7 +199,7 @@ const STORE_NEAR = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|Sou
 export function invoiceDigest(text: string): string {
   const lines: string[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(/\b(?:invoice\s*)?#\s*(\d{3,})\b/gi)) {
+  for (const match of text.matchAll(/(?:invoice\s*)?#\s*(\d{3,})\b/gi)) {
     const id = match[1];
     if (seen.has(id)) continue;
     const at = match.index || 0;
@@ -208,16 +208,18 @@ export function invoiceDigest(text: string): string {
     const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
     const rawWindow = text.slice(at, Math.min(text.length, at + 320));
     const afterId = rawWindow.slice(match[0].length);
-    const nextId = afterId.search(/\b(?:invoice\s*)?#\s*\d{3,}\b/i);
+    const nextId = afterId.search(/(?:invoice\s*)?#\s*\d{3,}\b/i);
     const window = nextId >= 0 ? rawWindow.slice(0, match[0].length + nextId) : rawWindow;
     const backRaw = text.slice(Math.max(0, at - 80), at);
-    const back = /\b(?:invoice\s*)?#\s*\d{3,}\b/i.test(backRaw) ? "" : backRaw;
+    const back = /(?:invoice\s*)?#\s*\d{3,}\b/i.test(backRaw) ? "" : backRaw;
     const amount = (line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/) || window.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/))?.[1]?.replace(/,/g, "");
     const value = Number(amount);
     if (!amount || !Number.isFinite(value) || value <= 0 || value >= 20000) continue;
     const forward = `${line}\n${window}`;
     const store = (forward.match(STORE_NEAR) || back.match(STORE_NEAR))?.[1] || "";
-    const paid = /\bpaid\b/i.test(forward) && !/\b(?:unpaid|open|due|past due)\b/i.test(forward);
+    const receipt = /\byou paid an invoice\b|\bpayment receipt\b/i.test(forward);
+    const stillOpen = /\boverdue\b|\binvoice waiting\b/i.test(forward);
+    const paid = receipt && !stillOpen;
     seen.add(id);
     const storeName = store.replace(/\b\w/g, (letter) => letter.toUpperCase());
     lines.push(`Invoice #${id} | $${amount} | ${storeName} | ${paid ? "paid" : "open"}`);
@@ -229,12 +231,7 @@ export function invoiceDigest(text: string): string {
 export function mailTextForModel(full: string): string {
   const digest = invoiceDigest(full);
   const head = full.slice(0, 6000);
-  if (!digest) return head;
-  const covered = digest.split("\n").slice(1).every((line) => {
-    const id = line.match(/#(\d{3,})/)?.[1];
-    return !id || head.includes(`#${id}`) || head.includes(`# ${id}`);
-  });
-  return covered ? head : `${head}\n\n${digest}`;
+  return digest ? `${head}\n\n${digest}` : head;
 }
 
 function gmailThreadUrl(threadId: string, accountEmail?: string): string {
@@ -262,11 +259,11 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
   const perAccount = await Promise.all(
     usable.map(async (account, index) => {
       const listRes = await getJsonResult<{ threads?: { id: string; snippet?: string }[] }>(
-        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=8&q=${encodeURIComponent(query)}`,
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=20&q=${encodeURIComponent(query)}`,
         account.accessToken,
       );
       if (!listRes.ok) return { ok: false as const, err: listRes, hits: [] as Hit[] };
-      const threads = (listRes.data.threads || []).slice(0, 8);
+      const threads = (listRes.data.threads || []).slice(0, 20);
       const metas = await Promise.all(
         threads.map((thread) =>
           getJsonResult<{ id: string; messages?: { snippet?: string; internalDate?: string; payload?: GmailPart }[] }>(
@@ -539,12 +536,13 @@ export function formatCalendarHit(item: CalendarEventItem): Hit {
   // Include the end time: answers like "1:00–1:30 PM" were stripped as invented because only the start was in evidence.
   const when = s ? `${start.slice(0, 10)} ${s.h24}${e ? `–${e.h24}` : ""} (${s.h12}${e ? `–${e.h12}` : ""})` : `${start.slice(0, 10)} (all day)`;
   const tag = cancelled ? " (cancelled, not busy)" : "";
+  const link = item.htmlLink && !/eventedit/i.test(item.htmlLink) ? ` ${item.htmlLink}` : "";
   return {
     title: summary,
     ref: item.id,
     date: start,
-    url: item.htmlLink,
-    body: `${when}${tag} — ${summary}${location ? ` @ ${location}` : ""}${who ? ` (with ${who})` : ""}`,
+    url: item.htmlLink && !/eventedit/i.test(item.htmlLink) ? item.htmlLink : undefined,
+    body: `${when}${tag} — ${summary}${location ? ` @ ${location}` : ""}${who ? ` (with ${who})` : ""}${link}`,
   };
 }
 

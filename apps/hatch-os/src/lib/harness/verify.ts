@@ -437,8 +437,9 @@ export function dropUngroundedRelations(text: string, source: string): string {
 function relationOk(part: string, src: string[]): boolean {
   const s = part.trim();
   if (!s) return false;
-  if (/\b(?:in person|face to face|met (?:with|in)|we met|they met)\b/i.test(s)) {
-    if (!src.some((row) => /\bin person\b|\bface to face\b|\bmet\b/.test(row))) return false;
+  if (/\b(?:in person|face to face|(?:we|they|you|he|she|i)\s+met|met with|the meeting (?:happened|went|occurred)|already met)\b/i.test(s)) {
+    const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet with\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled)\b/.test(row));
+    if (!happened) return false;
   }
   if (/\bwaiting on\b/i.test(s)) {
     const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
