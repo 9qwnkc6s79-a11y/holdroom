@@ -16,7 +16,7 @@ import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL,
 import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
-import { agreedPlans, buildCorpus, dropUngroundedRelations, verifyAnswer } from "./verify.ts";
+import { agreedPlans, buildCorpus, dropUngroundedRelations, statedVisit, verifyAnswer } from "./verify.ts";
 
 export type Lane = "ask" | "agent";
 
@@ -1181,43 +1181,50 @@ function humanReplyOn(item: Evidence): string {
   return addr && !isUnusableAddress(addr) ? addr : "";
 }
 
+function headerAddresses(item: Evidence): string[] {
+  const found: string[] = [];
+  for (const line of item.text.split("\n")) {
+    if (!/^(from|to|cc|reply-to|sender):/i.test(line)) continue;
+    for (const match of line.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) found.push(match[0].toLowerCase());
+  }
+  if (item.meta?.replyToEmail) found.push(item.meta.replyToEmail.toLowerCase());
+  return found;
+}
+
+function addressForPerson(addr: string, person: string): boolean {
+  return addr.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(person);
+}
+
+/** Newsletters are not a reply thread, even when they are the newest mail. */
+function isBulkMail(item: Evidence): boolean {
+  const blob = `${item.title}\n${item.text}\n${item.meta?.inReplyTo || ""}\n${item.meta?.references || ""}`;
+  return /list-unsubscribe|list-id:|precedence:\s*bulk|mailchimp|mcsv\.net|@mailchimp/i.test(blob);
+}
+
+function citedEarlier(state: HarnessState, item: Evidence): boolean {
+  const id = item.meta?.gmailThreadId || item.ref?.split(":").pop() || "";
+  const title = item.title.replace(/^re:\s*/i, "").trim().toLowerCase();
+  const blob = state.history.map((turn) => turn.text).join("\n").toLowerCase();
+  const refs = [...(state.anchor?.refs || []), ...(state.anchor?.subjects || []).map((s) => s.toLowerCase())];
+  if (id && (blob.includes(id) || refs.some((ref) => ref === item.ref || ref.endsWith(id)))) return true;
+  return title.length > 16 && (blob.includes(title) || refs.some((ref) => ref.includes(title)));
+}
+
 /**
- * A draft with no thread ref used to take the highest-scoring mail hit.
- * That picked an xtraCHEF noreply notice over Robert's sign thread.
- * Prefer a thread that names the person and the topic, and record which one.
+ * Pick the reply thread in a fixed order: the thread an earlier turn already
+ * cited, then a non-newsletter thread whose From/To/Cc contains the person,
+ * then the title that shares the most words with the ask, then the newest.
  */
-function selectDraftMail(state: HarnessState, rawRef: string, rawTo: string): Evidence | undefined {
-  const mail = state.evidence.filter((item) => item.source === "mail" && !item.shallow);
+function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): Evidence | undefined {
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
-  const context = [
-    state.query,
-    ...state.history.map((turn) => turn.text),
-    ...(state.anchor?.subjects || []),
-  ].join("\n").toLowerCase();
+  const mail = state.evidence.filter((item) => item.source === "mail" && !item.shallow && !isBulkMail(item));
+  const eligible = person ? mail.filter((item) => headerAddresses(item).some((addr) => addressForPerson(addr, person))) : mail;
+  const cited = person ? eligible.find((item) => citedEarlier(state, item)) : undefined;
+  const context = [state.query, ...state.history.map((turn) => turn.text), ...(state.anchor?.subjects || [])].join("\n").toLowerCase();
   const topic = [...new Set(context.split(/[^a-z0-9]+/))].filter((word) => word.length > 3 && !/^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your|from|have|want|just|going|would|could|should|there|their|robert|hyman)$/.test(word) && word !== person);
-  const wordHit = (hay: string, word: string) => new RegExp(`\\b${word}\\b`, "i").test(hay);
-  const ranked = mail
-    .map((item) => {
-      const title = item.title.toLowerCase();
-      const hay = `${title}\n${item.text}`.toLowerCase();
-      const namesPerson = threadMentionsPerson(item, person);
-      const noreplyOnly = /\bno-?reply@/.test(hay) && !namesPerson;
-      let score = namesPerson ? 3 : -5;
-      for (const word of topic) {
-        if (wordHit(title, word)) score += 4;
-        else if (wordHit(hay, word)) score += 1;
-      }
-      if (humanReplyOn(item)) score += 1;
-      if (item.date && state.todayIso) {
-        const ageDays = (Date.parse(state.todayIso) - Date.parse(item.date.slice(0, 10))) / 86400000;
-        if (Number.isFinite(ageDays)) score += ageDays < 90 ? 5 : ageDays < 420 ? 3 : ageDays < 800 ? 1 : 0;
-      }
-      if (noreplyOnly) score = -1;
-      if (person && !namesPerson) score -= 3;
-      return { item, score };
-    })
-    .sort((a, b) => b.score - a.score || (b.item.date || "").localeCompare(a.item.date || ""));
-  const chosen = ranked.find((row) => row.score > 0)?.item;
+  const titleHits = (item: Evidence) => topic.filter((word) => new RegExp(`\\b${word}\\b`, "i").test(item.title)).length;
+  const ranked = [...eligible].sort((a, b) => titleHits(b) - titleHits(a) || (b.date || "").localeCompare(a.date || ""));
+  const chosen = cited || ranked[0];
   if (chosen) state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
   return chosen;
 }
@@ -1246,14 +1253,16 @@ function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
-/** A reply may only repeat deposit, agreement, or signing claims that are in the thread it is answering. */
-function draftBodyFromThread(body: string, thread: string): string {
-  const src = thread.toLowerCase();
+/** Drop money, payment, or meeting commitments the chosen thread and the user's ask do not state. */
+function draftBodyFromThread(body: string, thread: string, ask: string): string {
+  const src = `${thread}\n${ask}`.toLowerCase();
   const kept = body.split(/(?<=[.!?])\s+/).filter((sentence) => {
     const low = sentence.toLowerCase();
-    if (/\bdeposit\b/.test(low) && !src.includes("deposit")) return false;
-    if (/\bagreement\b/.test(low) && !/\bagreement\b/.test(src)) return false;
-    if (/\bsign(?:ing|ed)?\b/.test(low) && /\bagreement\b/.test(low) && !/\bagreement\b/.test(src)) return false;
+    const amounts = low.match(/\$\s?\d[\d,]*(?:\.\d{2})?/g) || [];
+    if (amounts.some((amount) => !src.includes(amount.replace(/\s+/g, "")))) return false;
+    const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
+    if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return false;
+    if (/\b(?:pick up|looking forward|new opening)\b/.test(low) && !/\b(?:pick up|looking forward|new opening)\b/.test(src)) return false;
     return true;
   });
   return kept.join(" ").trim();
@@ -1271,7 +1280,7 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
   const addrMatchesPerson = !person || threadAddr.toLowerCase().includes(person);
   const resolvedTo = threadAddr && addrMatchesPerson ? threadAddr : resolveDraftAddress(rawTo, state);
   const threadText = matched ? `${matched.title}\n${matched.text}` : "";
-  const groundedBody = rawBody && threadText ? draftBodyFromThread(rawBody, threadText) : rawBody;
+  const groundedBody = rawBody && threadText ? draftBodyFromThread(rawBody, threadText, state.query) : rawBody;
   const body = groundedBody && resolvedTo ? groundedBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : groundedBody;
   const threadSub = matched?.meta?.subject || matched?.title || "";
   const resolvedSubject = threadSub ? (/^re:/i.test(threadSub) ? threadSub : `Re: ${threadSub}`) : rawSubject;
@@ -1388,12 +1397,16 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
 export function claimCorpus(state: HarnessState) {
   const { kept } = assessEvidence(state);
   const items = kept.length ? kept : state.evidence;
+  // A site-visit calendar line can lose the relevance gate while the emails stay.
+  // The date and clock taken from that line are still part of what was read.
+  const visit = statedVisit(state.evidence.map((e) => `${e.title}\n${e.text}`).join("\n"));
+  const visitNote = [visit.when, visit.time].filter(Boolean).join(" ");
   return buildCorpus({
     evidence: items.map((e) => `${e.title}\n${e.date || ""}\n${e.text}`),
     query: state.query,
     terms: state.intent.terms,
     // Earlier assistant turns were verified when they were written, so restating them is fine.
-    extra: [...state.history.map((t) => t.text), state.memoryBlock || "", state.earlierSummary || "", ...state.searched, ...state.intent.queries],
+    extra: [...state.history.map((t) => t.text), state.memoryBlock || "", state.earlierSummary || "", ...state.searched, ...state.intent.queries, visitNote],
     today: state.today,
     todayIso: state.todayIso,
   });
@@ -1502,36 +1515,24 @@ function invoiceGrounding(state: HarnessState, text: string): string {
   if (/\b(?:owe|invoices?)\b/.test(q)) {
     const corpus = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n\n");
     const supported = (id: string, amount: string) => verbatimInvoicePair(corpus, id, amount);
-    const visible = cleaned.split("\n").filter((line) => {
-      const id = line.match(/#\s*(\d{3,})/)?.[1];
-      const amount = line.match(/\$\s?([\d,]+\.\d{2})/)?.[1]?.replace(/,/g, "");
-      if (!id) return true;
-      return Boolean(amount && supported(id, amount));
-    });
-    if (!named.length) return visible.join("\n").trim() || cleaned;
-    const wrongStore = open.some((fact) => {
-      const amountAt = cleaned.indexOf(fact.amount);
-      if (amountAt < 0) return false;
-      const window = cleaned.slice(Math.max(0, amountAt - 80), amountAt + 80).toLowerCase();
-      return STORE_RE.test(window) && !window.includes(fact.store!.toLowerCase());
-    });
-    const missing = open.some((fact) => !cleaned.includes(fact.amount)) || paid.some((fact) => !cleaned.includes(fact.amount));
-    const knownIds = new Set(facts.map((fact) => fact.id).filter(Boolean));
-    const unknownId = [...cleaned.matchAll(/#\s*(\d{3,})/g)].some((match) => !knownIds.has(match[1]));
-    const unnamed = /listed on the invoice|couldn't name the store|could not name/i.test(cleaned);
-    const paidCalledDue = paid.some((fact) => {
-      const at = cleaned.indexOf(fact.amount);
-      if (at < 0) return false;
-      return !/\bpaid\b/i.test(cleaned.slice(Math.max(0, at - 40), at + 80));
-    });
-    const owed = open.filter((fact) => fact.id && supported(fact.id, fact.amount) && !visible.some((line) => line.includes(fact.amount) && line.includes(`#${fact.id}`)));
-    if (!wrongStore && !missing && !unnamed && !paidCalledDue && !unknownId && !owed.length && visible.length === cleaned.split("\n").length) return cleaned;
-    const dueLines = [...visible.filter((line) => !/^Marked paid/i.test(line)), ...owed.map((fact) => `$${fact.amount} (#${fact.id}) is ${storeTitle(fact.store!)}.`)]
-      .filter((line, index, all) => all.indexOf(line) === index);
-    const paidLine = paid.length
-      ? `Marked paid in the statement: ${paid.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} ${storeTitle(fact.store!)}`).join("; ")}.`
+    const rows = open.filter((fact) => fact.id && supported(fact.id, fact.amount));
+    if (!rows.length) {
+      return cleaned.split("\n").filter((line) => {
+        const id = line.match(/#\s*(\d{3,})/)?.[1];
+        const amount = line.match(/\$\s?([\d,]+\.\d{2})/)?.[1]?.replace(/,/g, "");
+        if (amount && !id) return false;
+        if (!id) return true;
+        return Boolean(amount && supported(id, amount));
+      }).join("\n").trim();
+    }
+    const lines = rows.map((fact) => `$${fact.amount} (#${fact.id}) is ${storeTitle(fact.store!)}.`);
+    const total = rows.reduce((sum, fact) => sum + Number(fact.amount), 0);
+    const totalLine = `Total due $${total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+    const paidRows = paid.filter((fact) => fact.id && supported(fact.id, fact.amount));
+    const paidLine = paidRows.length
+      ? `Marked paid in the statement: ${paidRows.map((fact) => `$${fact.amount} (#${fact.id}) ${storeTitle(fact.store!)}`).join("; ")}.`
       : "";
-    return [...dueLines, paidLine].filter(Boolean).join("\n");
+    return [...lines, totalLine, paidLine].filter(Boolean).join("\n");
   }
   return cleaned;
 }

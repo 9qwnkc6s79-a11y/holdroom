@@ -91,7 +91,8 @@ function timeKeys(text: string): Set<string> {
     if (m[3] === "a" && h === 12) h = 0;
     out.add(`${h % 12}:${m[2]}`);
   }
-  for (const m of t.matchAll(/\b(\d{1,2})\s*([ap])\.?m\.?\b/g)) out.add(`${Number(m[1]) % 12}:00`);
+  // "10:30 AM" is one clock. The "30" is minutes, not a 6:00 hour.
+  for (const m of t.matchAll(/(?<![:\d])\b(\d{1,2})\s*([ap])\.?m\.?\b/g)) out.add(`${Number(m[1]) % 12}:00`);
   // ISO / calendar stamps: 2026-11-25T10:30:00-06:00 or 20261125T103000.
   for (const m of t.matchAll(/\d[-\d]*t(\d{2}):?(\d{2})/g)) out.add(`${Number(m[1]) % 12}:${m[2]}`);
   return out;
@@ -428,11 +429,39 @@ function escapeRe(s: string) {
  * "Robert is waiting on Daniel" and "met in person" are claims about the thread.
  * Keep one only when a source says that, in that direction.
  */
+const MONTH_DAY = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
+/** A clock or date counts only on a line that states the visit, never on an email Date: header. */
+export function statedVisit(source: string): { place: string; when: string; time: string } {
+  const lines = source.split("\n").map((line) => line.trim()).filter((line) => line && !/^date:/i.test(line));
+  const stating = lines.filter((line) => /\b(?:see you|let'?s meet|site visit|tomorrow at)\b/i.test(line));
+  const dated = stating.find((line) => new RegExp(`\\b(?:${MONTH_DAY}|20\\d{2}-\\d{2}-\\d{2})\\b`, "i").test(line) && /\b\d{1,2}:\d{2}\b/.test(line));
+  const line = dated || stating.find((row) => /\b\d{1,2}:\d{2}\b/.test(row)) || "";
+  const time = line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || line.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
+  let when = line.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
+  if (!when) {
+    const iso = line.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+    if (iso) when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso[0]}T12:00:00Z`));
+  }
+  const place = /\blittle elm\b/i.test(`${line}\n${source}`) ? "at Little Elm" : "";
+  return { place, when, time };
+}
+
 function plannedMeetingSentence(source: string): string {
-  const place = /\blittle elm\b/i.test(source) ? "at Little Elm" : "";
-  const when = source.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}/i)?.[0] || "";
-  const time = source.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || source.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
-  return ["They agreed to meet", place, when && `on ${when}`, time && `at ${time}`].filter(Boolean).join(" ") + ".";
+  const visit = statedVisit(source);
+  return ["They agreed to meet", visit.place, visit.when && `on ${visit.when}`, visit.time && `at ${visit.time}`].filter(Boolean).join(" ") + ".";
+}
+
+/** The last line that talks about the plan decides. An earlier "please confirm" does not outrank a later "site plan attached". */
+function planAlreadySent(source: string): boolean {
+  let sent = false;
+  for (const line of source.split("\n")) {
+    const row = line.trim();
+    if (!row || /^date:/i.test(row)) continue;
+    if (/\b(?:proceed\b|site plan attached|sent the site plan|here is the site plan|attached the site plan)\b/i.test(row)) sent = true;
+    else if (/\b(?:please (?:confirm|send)|needs? (?:you )?to (?:confirm|send)|can you (?:confirm|send)|still need)\b/i.test(row)) sent = false;
+  }
+  return sent;
 }
 
 /** A planned visit is not a meeting that already happened, and nobody is waiting unless a source says so. */
@@ -441,10 +470,21 @@ export function agreedPlans(text: string, source: string): string {
   if (!planned) return text;
   const happened = /\b(?:we|they|you|he|she)\s+met\b|\bmet with\b/i.test(source) && !/\b(?:see you|let'?s meet|will meet|tomorrow|scheduled|site visit)\b/i.test(source);
   const replacement = plannedMeetingSentence(source);
+  const sent = planAlreadySent(source);
+  const visit = statedVisit(source);
+  const visitClock = visit.time.match(/\d{1,2}:\d{2}/)?.[0] || "";
+  const visitDays = dateKeys(visit.when);
   return text.split("\n").map((line) => line.split(/(?<=[.!?])\s+(?=[A-Z])/).map((sentence) => {
     if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return replacement;
     if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return replacement;
-    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm)\b/i.test(sentence)) return replacement;
+    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm|needs? confirming|needs? sending|still needs? to (?:be )?sent)\b/i.test(sentence)) {
+      return sent && /\bsite plan\b/i.test(sentence) ? "The site plan was already sent." : replacement;
+    }
+    const aboutVisit = /\b(?:meet|visit|agreed)\b/i.test(sentence);
+    const clock = sentence.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
+    const wrongClock = Boolean(clock && visitClock && clock !== visitClock);
+    const wrongDay = visitDays.size > 0 && [...dateKeys(sentence)].some((key) => !visitDays.has(key));
+    if (aboutVisit && (wrongClock || wrongDay)) return replacement;
     return sentence;
   }).join(" ")).join("\n");
 }

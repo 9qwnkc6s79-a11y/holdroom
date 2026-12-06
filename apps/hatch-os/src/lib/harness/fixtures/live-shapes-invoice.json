@@ -12,8 +12,16 @@
       "subject": "Quote For Monument Sign-Little Elm",
       "date": "2025-11-25",
       "address": "robert@lnssigns.com"
+    },
+    {
+      "gmailThreadId": "19f25b53e43bdcc1",
+      "subject": "Re: 10 Days Out from the Show... Texas Restaurant Industry Update",
+      "date": "2026-12-04",
+      "bulk": true,
+      "inReplyTo": "<campaign@mail.mcsv.net>"
     }
   ],
+  "openTotal": "2500.20",
   "openInvoices": [
     { "id": "1922", "amount": "753.75", "store": "Prosper" },
     { "id": "1923", "amount": "514.20", "store": "Little Elm" },

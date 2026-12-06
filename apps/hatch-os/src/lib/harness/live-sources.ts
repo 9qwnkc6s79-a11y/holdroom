@@ -373,13 +373,18 @@ async function gmailRead(
       gmailHeader(message.payload, "Sender") ? `Sender: ${gmailHeader(message.payload, "Sender")}` : "",
       gmailHeader(message.payload, "Reply-To") ? `Reply-To: ${gmailHeader(message.payload, "Reply-To")}` : "",
       `To: ${gmailHeader(message.payload, "To")}`,
+      gmailHeader(message.payload, "Cc") ? `Cc: ${gmailHeader(message.payload, "Cc")}` : "",
+      gmailHeader(message.payload, "List-Unsubscribe") ? `List-Unsubscribe: ${gmailHeader(message.payload, "List-Unsubscribe")}` : "",
+      gmailHeader(message.payload, "List-Id") ? `List-Id: ${gmailHeader(message.payload, "List-Id")}` : "",
+      gmailHeader(message.payload, "Precedence") ? `Precedence: ${gmailHeader(message.payload, "Precedence")}` : "",
+      gmailHeader(message.payload, "In-Reply-To") ? `In-Reply-To: ${gmailHeader(message.payload, "In-Reply-To")}` : "",
       `Date: ${date}`,
       body.attachments.length ? `Attachments: ${body.attachments.join(", ")}` : "",
       snippetLine(message.snippet, body.text),
       "",
       mailTextForModel(body.text),
     ]
-      .filter((line, i) => line || i === 5)
+      .filter((line, i, all) => line || i === all.length - 2)
       .join("\n");
   });
   const first = thread.messages[0];
