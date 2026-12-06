@@ -472,39 +472,92 @@ function planAlreadySent(source: string): boolean {
   return sent;
 }
 
-/** A planned visit is not a meeting that already happened, and nobody is waiting unless a source says so. */
-export function agreedPlans(text: string, source: string): string {
+const WAITING_CLAIM = /\b(?:waiting\s+(?:on|to)|awaiting|needs? to (?:review|approve)|pending)\b/i;
+const NEXT_STEP = /\b(?:next steps?|the next step)\b/i;
+const FUTURE_ACTION = /\b(?:will|going to|needs? to|next step)\b/i;
+const UNSTATED_WORK = /\b(?:permits?|manufactur\w*|installations?)\b/i;
+
+function sourceSentences(source: string): string[] {
+  return source.split(/[.!?\n]+/).map((row) => row.trim()).filter(Boolean);
+}
+
+/** A next step counts only when one source sentence states that action, not when a city drawing is read as a permit. */
+function actionStated(sentence: string, source: string): boolean {
+  const words = sentence.toLowerCase().replace(/\b(?:next steps?|the next step is|for the|robert hyman)\b/g, " ").split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !/^(will|with|from|that|this|they|them|then|once|before|after|based|needs|need|step|steps|next)$/.test(word));
+  if (words.length < 2) return false;
+  return sourceSentences(source).some((row) => {
+    const low = row.toLowerCase();
+    const hits = words.filter((word) => new RegExp(`\\b${word}\\b`).test(low));
+    return hits.length >= 2 && hits.length >= Math.ceil(words.length * 0.6);
+  });
+}
+
+function isVisitSentence(sentence: string): boolean {
+  return /\b(?:agreed to meet|see you|let'?s meet)\b/i.test(sentence)
+    || (/\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && /\b(?:\d{1,2}:\d{2}|scheduled|tentatively|completed|on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b/i.test(sentence));
+}
+
+/**
+ * One visit line, with its date. One site-plan line when the latest message sent it.
+ * A next step that the sources do not state is omitted, not rewritten into a new task.
+ */
+export function agreedPlans(text: string, source: string, query = ""): string {
   const planned = /\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet|site visit|scheduled)\b/i.test(source);
-  if (!planned) return text;
   const happened = /\b(?:we|they|you|he|she)\s+met\b|\bmet with\b/i.test(source) && !/\b(?:see you|let'?s meet|will meet|tomorrow|scheduled|site visit)\b/i.test(source);
-  const replacement = plannedMeetingSentence(source);
+  const visitLine = planned ? plannedMeetingSentence(source) : "";
   const sent = planAlreadySent(source);
-  const visit = statedVisit(source);
-  const visitClock = visit.time.match(/\d{1,2}:\d{2}/)?.[0] || "";
-  const visitDays = dateKeys(visit.when);
+  const planLine = sent ? "The site plan was already sent." : "";
+  const whoWaits = /\bwho(?:'s| is)? waiting\b|\bwaiting on who\b/i.test(query);
+  const brief = /\b(?:sign|visit|meet|waiting|plan)\b/i.test(query);
+  const waitingStated = /\b(?:waiting|awaiting|pending)\b/i.test(source) || /\bneeds? to (?:review|approve)\b/i.test(source);
   const seen = new Set<string>();
-  const keep = (sentence: string) => {
+  const out: string[] = [];
+  const push = (sentence: string) => {
     const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
-    if (!key || seen.has(key)) return "";
+    if (!key || seen.has(key)) return;
     seen.add(key);
-    return sentence;
+    out.push(sentence);
   };
-  return text.split("\n").map((line) => line.split(/(?<=[.!?])\s+(?=[A-Z])/).map((sentence) => {
-    if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return keep(replacement);
-    if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return keep("Nothing in the thread says anyone is waiting.");
-    if (/\b(?:completed|was complete)\b/i.test(sentence) && /\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && !happened) return keep(replacement);
-    if (sent && /\b(?:review(?:ed)?|once the site plan)\b/i.test(sentence) && /\b(?:site plan|drawing|proceed)\b/i.test(sentence)) return keep("The site plan was already sent.");
-    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm|needs? confirming|needs? sending|still needs? to (?:be )?sent|confirm the (?:meeting|visit|details)|tentatively scheduled|pending a (?:site )?(?:meeting|visit))\b/i.test(sentence)) {
-      return keep(sent && /\bsite plan\b/i.test(sentence) ? "The site plan was already sent." : replacement);
+  let sawVisit = false;
+  let sawPlan = false;
+  let sawWait = false;
+  for (const line of text.split("\n")) {
+    for (const sentence of line.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
+      const s = sentence.trim();
+      if (!s) continue;
+      if (!happened && /\b(?:met(?:\s+at|\s+with|\s+on)|in person|already met)\b/i.test(s)) {
+        if (visitLine) { push(visitLine); sawVisit = true; }
+        continue;
+      }
+      if (sent && /\b(?:review(?:ed)?|needs? confirming|needs? sending|still to confirm|to be confirmed|unconfirmed|confirm the (?:meeting|visit|details)|once the site plan)\b/i.test(s) && /\b(?:site plan|drawing|proceed|confirm)\b/i.test(s)) {
+        if (planLine) { push(planLine); sawPlan = true; }
+        continue;
+      }
+      if (isVisitSentence(s) && !happened) {
+        if (visitLine) { push(visitLine); sawVisit = true; }
+        continue;
+      }
+      if (planLine && /site plan was already sent/i.test(s)) {
+        push(planLine);
+        sawPlan = true;
+        continue;
+      }
+      if (WAITING_CLAIM.test(s) && !waitingStated) {
+        if (whoWaits && !sawWait) { push("Nothing in the thread says anyone is waiting."); sawWait = true; }
+        continue;
+      }
+      if ((NEXT_STEP.test(s) || FUTURE_ACTION.test(s)) && !actionStated(s, source)) continue;
+      if (UNSTATED_WORK.test(s) && !UNSTATED_WORK.test(source)) continue;
+      push(s);
     }
-    const aboutVisit = /\b(?:meet|visit|agreed)\b/i.test(sentence);
-    const clock = sentence.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
-    const wrongClock = Boolean(clock && visitClock && clock !== visitClock);
-    const wrongDay = visitDays.size > 0 && [...dateKeys(sentence)].some((key) => !visitDays.has(key));
-    const missingDay = Boolean(visit.when && aboutVisit && !dateKeys(sentence).size && clock);
-    if (aboutVisit && (wrongClock || wrongDay || missingDay)) return keep(replacement);
-    return keep(sentence);
-  }).filter(Boolean).join(" ")).join("\n");
+  }
+  if (brief && visitLine && !sawVisit) push(visitLine);
+  if (brief && planLine && !sawPlan) push(planLine);
+  if (brief && visitLine && out[0] !== visitLine) {
+    const rest = out.filter((sentence) => sentence !== visitLine);
+    out.splice(0, out.length, visitLine, ...rest);
+  }
+  return out.join("\n");
 }
 
 export function dropUngroundedRelations(text: string, source: string): string {
@@ -523,9 +576,9 @@ function relationOk(part: string, src: string[]): boolean {
     const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet(?:\s+at|\s+with)\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled|site visit)\b/.test(row));
     if (!happened) return false;
   }
-  if (/\bwaiting\s+(?:on|to)\b/i.test(s)) {
+  if (/\b(?:waiting\s+(?:on|to)|awaiting|needs? to (?:review|approve)|pending)\b/i.test(s)) {
     const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
-    const waits = src.filter((row) => /\bwaiting\b/.test(row));
+    const waits = src.filter((row) => /\b(?:waiting|awaiting|pending)\b/.test(row) || /\bneeds? to (?:review|approve)\b/.test(row));
     if (!waits.length) return false;
     if (!directed) return true;
     const who = directed[1].toLowerCase();

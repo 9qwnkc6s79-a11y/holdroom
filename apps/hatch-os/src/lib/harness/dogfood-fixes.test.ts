@@ -1420,3 +1420,139 @@ test("a sign brief states the visit once, keeps Nov 25, and does not invent a re
   assert.match(answer, /site plan was already sent/i);
   assert.doesNotMatch(answer, /reviewed|completed|waiting on/i);
 });
+
+test("a draft keeps the grounded proceed clause and names the thread topic when nothing else survives", async () => {
+  const quote = "1a20de84a50e3ce0";
+  const self = "daniel@boundariescoffee.com";
+  const robert = "robert@lnssigns.com";
+  const thread = `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>\nDate: Tue, 25 Nov 2025 10:30:00 -0600\nReady to proceed with the Starbucks style drawing for the monument sign.`;
+  const state = initHarness({ query: "draft a reply to robert about the sign", connected: ["google"], todayIso: "2026-12-06" });
+  const result = await runToCompletion(state, {
+    tools: {
+      async search(source: SourceKind) {
+        if (source !== "mail") return { ok: true, hits: [] };
+        return { ok: true, hits: [{ title: "Quote For Monument Sign-Little Elm", ref: `g0:${quote}`, date: "2025-11-25T10:30:00-06:00", from: `Robert Hyman <${robert}>`, replyTo: robert, headers: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>`, accountEmail: self, snippet: "Starbucks style drawing" }] };
+      },
+      async read() {
+        return { ok: true, title: "Quote For Monument Sign-Little Elm", date: "2025-11-25T10:30:00-06:00", text: thread, meta: { gmailThreadId: quote, threadRef: `g0:${quote}`, replyToEmail: robert, accountEmail: self, subject: "Quote For Monument Sign-Little Elm" } };
+      },
+    },
+    runNamed: async () => { throw new Error("drafts are built in the harness"); },
+    model: async () => ({
+      text: "",
+      toolCalls: [{ name: "email_draft", arguments: { to: robert, subject: "Re: Quote", body: "I've reviewed the site plan and I'm ready to proceed with the Starbucks style drawing. Please go ahead with the design as discussed." } }],
+    }),
+  });
+  const body = result.emailDraft?.body || "";
+  assert.match(body, /ready to proceed with the Starbucks style drawing/i);
+  assert.doesNotMatch(body, /I've reviewed|go ahead|as discussed/i);
+
+  const empty = initHarness({ query: "draft a reply to robert about the sign", connected: ["google"], todayIso: "2026-12-06" });
+  const fallback = await runToCompletion(empty, {
+    tools: {
+      async search(source: SourceKind) {
+        if (source !== "mail") return { ok: true, hits: [] };
+        return { ok: true, hits: [{ title: "Quote For Monument Sign-Little Elm", ref: `g0:${quote}`, date: "2025-11-25T10:30:00-06:00", from: `Robert Hyman <${robert}>`, replyTo: robert, headers: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>`, accountEmail: self, snippet: "drawing" }] };
+      },
+      async read() {
+        return { ok: true, title: "Quote For Monument Sign-Little Elm", date: "2025-11-25T10:30:00-06:00", text: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>\nSee the Starbucks style drawing for the monument sign.`, meta: { gmailThreadId: quote, replyToEmail: robert, accountEmail: self, subject: "Quote For Monument Sign-Little Elm" } };
+      },
+    },
+    runNamed: async () => { throw new Error("drafts are built in the harness"); },
+    model: async () => ({ text: "", toolCalls: [{ name: "email_draft", arguments: { to: robert, subject: "Re: Quote", body: "Please go ahead with the design as discussed." } }] }),
+  });
+  assert.match(fallback.emailDraft?.body || "", /Starbucks style drawing/);
+  assert.match(fallback.emailDraft?.body || "", /monument sign/);
+  assert.doesNotMatch(fallback.emailDraft?.body || "", /go ahead|as discussed/i);
+});
+
+test("subject topic hits outrank a newer thread, and a later timestamp breaks a same-day tie", async () => {
+  const prevDebug = process.env.HATCH_DRAFT_DEBUG;
+  process.env.HATCH_DRAFT_DEBUG = "1";
+  const self = "daniel@boundariescoffee.com";
+  const robert = "robert@lnssigns.com";
+  const older = "1a20de84a50e3ce0";
+  const newer = "1a238aff00fbd5e8";
+  const morning = "1a2aaa0000000001";
+  const evening = "1a2bbb0000000002";
+  const pair = async (rows: { id: string; title: string; date: string; text: string }[]) => {
+    const state = initHarness({ query: "draft a reply to robert about the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+    return runToCompletion(state, {
+      tools: {
+        async search(source: SourceKind) {
+          if (source !== "mail") return { ok: true, hits: [] };
+          return { ok: true, hits: rows.map((row) => ({ title: row.title, ref: `g0:${row.id}`, date: row.date, from: `Robert Hyman <${robert}>`, replyTo: robert, headers: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>`, accountEmail: self, snippet: row.title })) };
+        },
+        async read(_source, ref) {
+          const row = rows.find((item) => `g0:${item.id}` === ref)!;
+          return { ok: true, title: row.title, date: row.date, text: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>\nDate: ${row.date}\n${row.text}`, meta: { gmailThreadId: row.id, replyToEmail: robert, accountEmail: self, subject: row.title } };
+        },
+      },
+      runNamed: async () => { throw new Error("drafts are built in the harness"); },
+      model: async () => ({ text: "", toolCalls: [{ name: "email_draft", arguments: { to: robert, subject: "Re:", body: "Hi Robert, thanks." } }] }),
+    });
+  };
+  const byTopic = await pair([
+    { id: newer, title: "Hello from Robert", date: "2026-12-02T18:00:00Z", text: "A short note." },
+    { id: older, title: "Quote For Monument Sign-Little Elm", date: "2025-11-25T10:30:00Z", text: "The monument sign quote." },
+  ]);
+  assert.equal(byTopic.emailDraft?.gmailThreadId, older);
+  const topicScore = byTopic.emailDraft?.debug?.candidates.find((row) => row.id === older)?.score || 0;
+  const newerScore = byTopic.emailDraft?.debug?.candidates.find((row) => row.id === newer)?.score || 0;
+  assert.ok(topicScore > newerScore);
+  assert.notEqual(topicScore, newerScore);
+
+  const byTime = await pair([
+    { id: morning, title: "Monument Sign morning", date: "2026-12-02T08:13:00Z", text: "Morning note about the monument sign." },
+    { id: evening, title: "Monument Sign evening", date: "2026-12-02T18:40:00Z", text: "Evening note about the monument sign." },
+  ]);
+  assert.equal(byTime.emailDraft?.gmailThreadId, evening);
+  const morningScore = byTime.emailDraft?.debug?.candidates.find((row) => row.id === morning)?.score || 0;
+  const eveningScore = byTime.emailDraft?.debug?.candidates.find((row) => row.id === evening)?.score || 0;
+  assert.ok(eveningScore > morningScore);
+  if (prevDebug === undefined) delete process.env.HATCH_DRAFT_DEBUG;
+  else process.env.HATCH_DRAFT_DEBUG = prevDebug;
+});
+
+test("a sign brief omits next steps the sources do not state and keeps one dated visit", async () => {
+  const state = initHarness({ query: "brief me on the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+  state.plan = [];
+  state.evidence.push(
+    {
+      id: "quote",
+      source: "mail",
+      title: "Quote For Monument Sign-Little Elm",
+      text: "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm.\nDaniel: Proceed. Site plan attached.",
+      score: 0.8,
+    },
+    {
+      id: "cal",
+      source: "calendar",
+      title: "Site visit",
+      text: "2026-11-25 10:30–11:30 (10:30 AM–11:30 AM)\nSite visit with Robert Hyman at Little Elm",
+      score: 0.7,
+    },
+    {
+      id: "city",
+      source: "mail",
+      title: "From Robert Hyman Regarding Monument Sign-Boundaries",
+      date: "2026-12-02",
+      text: "From: Robert Hyman <robert@lnssigns.com>\nTo: Chris Chessong <chessong@littleelm.gov>\nThe drawing shows the address-number criteria for the monument sign.",
+      score: 0.9,
+    },
+  );
+  const result = await runToCompletion(state, {
+    tools: { async search() { return { ok: true, hits: [] }; }, async read() { return { ok: true, text: "" }; } },
+    runNamed: async () => { throw new Error("no tools"); },
+    model: async () => ({
+      text: "They agreed to meet at Little Elm at 10:30. They agreed to meet at Little Elm on Nov 24 at 8:13 AM. Robert Hyman will create a drawing based on the site meeting. He needs to review and approve the final drawing before Robert can proceed with manufacturing and installation. Robert submitted a permit application to the city of Little Elm on December 2. Next steps: Awaiting permit approval. The next step is for the city to review and approve the permit.",
+      toolCalls: [],
+    }),
+  });
+  const answer = result.text || "";
+  assert.equal((answer.match(/agreed to meet/gi) || []).length, 1);
+  assert.match(answer, /Nov 25/);
+  assert.match(answer, /10:30 AM/);
+  assert.equal((answer.match(/site plan was already sent/gi) || []).length, 1);
+  assert.doesNotMatch(answer, /permit|awaiting|manufactur|installation|next step|create a drawing|needs to review/i);
+});

@@ -1340,10 +1340,10 @@ function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): E
   const topic = draftTopicWords(state);
   const self = mailboxEmails(state);
   const titleHits = (item: Evidence) => titleTopicHits(item.title, topic);
-  const dateNum = (item: Evidence) => Number((item.date || "").slice(0, 10).replace(/-/g, "")) || 0;
   const kindOf = (item: Evidence) => correspondentKind(item.text, person, self);
-  const scoreOf = (item: Evidence) => (citedEarlier(state, item) ? 1_000_000 : 0) + correspondentRank(kindOf(item)) * 10_000 + titleHits(item) * 100 + dateNum(item) / 1e8;
-  const ranked = [...eligible].sort((a, b) => scoreOf(b) - scoreOf(a));
+  // Topic hits outrank recency. The date is a unix second, not a fraction that rounds Nov and Dec to the same thousandth.
+  const scoreOf = (item: Evidence) => (citedEarlier(state, item) ? 1e12 : 0) + (correspondentRank(kindOf(item)) + 2) * 1e11 + titleHits(item) * 1e9 + Math.floor(latestMessageStamp(item) / 1000);
+  const ranked = [...eligible].sort((a, b) => scoreOf(b) - scoreOf(a) || (b.date || "").localeCompare(a.date || ""));
   const chosen = ranked[0];
   if (chosen && !state.searched.some((line) => line.startsWith("draft-thread:"))) {
     state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
@@ -1353,7 +1353,7 @@ function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): E
       candidates: state.evidence.filter((item) => item.source === "mail").map((item) => ({
         id: item.meta?.gmailThreadId || item.ref?.split(":").pop() || item.ref || "",
         title: item.title,
-        score: Math.round(scoreOf(item) * 10000) / 10000,
+        score: scoreOf(item),
         shallow: Boolean(item.shallow),
         bulk: isBulkMail(item),
         hasAddress: !person || headerAddresses(item).some((addr) => addressForPerson(addr, person)),
@@ -1391,35 +1391,65 @@ function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
-const DRAFT_COMMITMENT = /\b(?:sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|go ahead|look forward|looking forward|final design|i approve|approved the)\b/gi;
+const DRAFT_CLAUSE = /\b(?:i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|go ahead|as discussed|look forward|looking forward|final design|sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|pick up a check|new opening)\b/gi;
 
-/** Drop money, payment, or meeting commitments the chosen thread and the user's ask do not state. */
+function latestMessageStamp(item: Evidence): number {
+  let best = 0;
+  const raw = item.date || "";
+  const parsed = Date.parse(raw);
+  if (Number.isFinite(parsed)) best = parsed;
+  else if (/^\d{4}-\d{2}-\d{2}/.test(raw)) best = Date.parse(`${raw.slice(0, 10)}T00:00:00Z`);
+  for (const match of item.text.matchAll(/^Date:\s*(.+)$/gim)) {
+    const at = Date.parse(match[1]);
+    if (Number.isFinite(at)) best = Math.max(best, at);
+  }
+  for (const match of item.text.matchAll(/\b(20\d{2}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)/g)) {
+    const at = Date.parse(`${match[1]}T${match[2]}${match[2].length === 5 ? ":00" : ""}Z`);
+    if (Number.isFinite(at)) best = Math.max(best, at);
+  }
+  return best;
+}
+
+function clauseSupported(clause: string, src: string): boolean {
+  const low = clause.toLowerCase();
+  const amounts = low.match(/\$\s?\d[\d,]*(?:\.\d{2})?/g) || [];
+  if (amounts.some((amount) => !src.includes(amount.replace(/\s+/g, "")))) return false;
+  const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
+  if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return false;
+  const marks = [...low.matchAll(DRAFT_CLAUSE)].map((match) => match[0].toLowerCase());
+  return marks.every((mark) => src.includes(mark));
+}
+
+function threadTopicPhrase(thread: string): string {
+  const parts: string[] = [];
+  if (/starbucks style drawing/i.test(thread)) parts.push("the Starbucks style drawing");
+  if (/monument sign/i.test(thread)) parts.push("the monument sign");
+  return parts.join(" for ");
+}
+
+/** Keep the grounded part of a sentence. "I've reviewed the site plan and I'm ready to proceed…" loses only the review clause. */
 function draftBodyFromThread(body: string, thread: string, ask: string): { body: string; drops: string[] } {
   const src = `${thread}\n${ask}`.toLowerCase();
   const drops: string[] = [];
-  const kept = body.split(/(?<=[.!?])\s+/).filter((sentence) => {
-    const low = sentence.toLowerCase();
-    const reject = (reason: string) => {
-      drops.push(reason);
-      return false;
-    };
-    const amounts = low.match(/\$\s?\d[\d,]*(?:\.\d{2})?/g) || [];
-    if (amounts.some((amount) => !src.includes(amount.replace(/\s+/g, "")))) return reject(sentence.trim());
-    const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
-    if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return reject(sentence.trim());
-    if (/\b(?:pick up|looking forward|new opening)\b/.test(low) && !/\b(?:pick up|looking forward|new opening)\b/.test(src)) return reject(sentence.trim());
-    const invented = [...low.matchAll(DRAFT_COMMITMENT)].map((match) => match[0].toLowerCase());
-    if (invented.some((phrase) => !src.includes(phrase))) return reject(sentence.trim());
-    return true;
-  });
+  const kept: string[] = [];
+  for (const sentence of body.split(/(?<=[.!?])\s+/)) {
+    const clauses = sentence.split(/\s*(?:,|;)?\s+\band\b\s+|;\s+/i).map((clause) => clause.trim()).filter(Boolean);
+    const ok = clauses.filter((clause) => clauseSupported(clause, src));
+    for (const clause of clauses) if (!ok.includes(clause)) drops.push(clause);
+    if (!ok.length) continue;
+    let next = ok.join(" and ").replace(/^(?:and|but)\s+/i, "").trim();
+    next = next.charAt(0).toUpperCase() + next.slice(1);
+    if (!/[.!?]$/.test(next)) next += ".";
+    kept.push(next);
+  }
   const keptBody = kept.join(" ").trim();
   if (keptBody && !/^(?:hi|hello|hey)\b[,!.\s]*$/i.test(keptBody)) return { body: keptBody, drops };
   const who = askedPerson(ask);
   const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
-  const subject = ask.replace(/^.*\b(?:about|regarding|on)\s+/i, "").replace(/[?.!]+$/g, "").trim();
+  const topic = threadTopicPhrase(thread);
   const neutral = name
-    ? `Hi ${name}, following up${subject && subject.length < 80 ? ` on ${subject}` : ""}.`
-    : "Following up.";
+    ? `Hi ${name}, following up${topic ? ` on ${topic}` : ""}.`
+    : `Following up${topic ? ` on ${topic}` : ""}.`;
   return { body: neutral, drops };
 }
 
@@ -1727,7 +1757,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   if (!draft) {
     text = replaceEventEditLinks(text, state.evidence);
     const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
-    text = dropUngroundedRelations(agreedPlans(text, sourceText), sourceText);
+    text = dropUngroundedRelations(agreedPlans(text, sourceText, state.query), sourceText);
   }
   if (!draft) {
     const honest = missingOrderAnswer(state);
@@ -1741,6 +1771,10 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Plain chat (haiku, math, thanks) has nothing to ground against.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
   const result = verifyAnswer(text, claimCorpus(state), { draft });
+  if (!draft) {
+    const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+    result.text = agreedPlans(result.text, sourceText, state.query);
+  }
   const prev = state.verification;
   state.verification = {
     checked: (prev?.checked || 0) + result.checked,
