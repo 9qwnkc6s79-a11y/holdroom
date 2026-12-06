@@ -197,11 +197,23 @@ const STORE_NEAR = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|Sou
 
 const MONEY = String.raw`\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})`;
 
-/** Amount labeled Total/Amount/Balance due, not a nearby line-item or two numbers jammed together. */
+/** The last Total Due / Amount due in the window. A bare "Total $4,562.08" earlier in the HTML is not that field. */
 function labeledAmount(window: string): string {
-  const labeled = window.match(new RegExp(`(?:total due|amount due|balance due|invoice of|total:|balance:|total\\s+)[\\s\\S]{0,40}${MONEY}`, "i"))
-    || window.match(new RegExp(`${MONEY}[\\s\\S]{0,24}(?:total due|amount due|balance due)`, "i"));
-  return labeled?.[1]?.replace(/,/g, "") || "";
+  const all = [...window.matchAll(new RegExp(`(?:total due|amount due|balance due|invoice of|total:|balance:)\\s*[:\\s]{0,30}${MONEY}`, "gi"))];
+  return all[all.length - 1]?.[1]?.replace(/,/g, "") || "";
+}
+
+/** #1922 and $753.75 must both be written next to each other. A summed total or jammed digits do not count. */
+function amountNearId(window: string, id: string, amount: string): boolean {
+  const forms = [`$${amount}`];
+  const value = Number(amount);
+  if (value >= 1000) forms.push(`$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  for (const match of window.matchAll(new RegExp(`#\\s*${id}\\b`, "gi"))) {
+    const at = match.index || 0;
+    const around = window.slice(Math.max(0, at - 80), at + 400);
+    if (forms.some((form) => around.includes(form))) return true;
+  }
+  return false;
 }
 
 /**
@@ -222,16 +234,21 @@ export function invoiceDigest(text: string): string {
   };
   for (const match of text.matchAll(/(?:invoice waiting|you paid an invoice!?)\s*\(#\s*(\d{3,})\)/gi)) {
     const at = match.index || 0;
-    const chunk = text.slice(Math.max(0, at - 500), at + 800);
-    const next = chunk.slice(match[0].length).search(/invoice waiting\s*\(#/i);
-    const window = next >= 0 ? chunk.slice(0, match[0].length + next) : chunk;
-    push(match[1], labeledAmount(window) || text.slice(0, at).match(new RegExp(`invoice of\\s*${MONEY}`, "i"))?.[1]?.replace(/,/g, "") || "", window, window);
+    const after = text.slice(at + match[0].length);
+    const next = after.search(/invoice waiting\s*\(#/i);
+    const end = next >= 0 ? at + match[0].length + next : at + 800;
+    const window = text.slice(Math.max(0, at - 400), end);
+    const amount = labeledAmount(window) || text.slice(0, at).match(new RegExp(`invoice of\\s*${MONEY}`, "i"))?.[1]?.replace(/,/g, "") || "";
+    if (!amountNearId(window, match[1], amount)) continue;
+    push(match[1], amount, window, window);
   }
   for (const part of text.split(/(?=^Invoice\s*#\s*\d{3,})/im)) {
     const id = part.match(/^Invoice\s*#\s*(\d{3,})/i)?.[1];
     if (!id) continue;
     const head = part.split(/\n/).slice(0, 8).join("\n");
-    push(id, labeledAmount(head), head, part.slice(0, 500));
+    const amount = labeledAmount(head);
+    if (!amountNearId(head, id, amount)) continue;
+    push(id, amount, head, part.slice(0, 500));
   }
   return lines.length ? `Invoices in this message:\n${lines.join("\n")}` : "";
 }

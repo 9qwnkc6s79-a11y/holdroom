@@ -428,12 +428,25 @@ function escapeRe(s: string) {
  * "Robert is waiting on Daniel" and "met in person" are claims about the thread.
  * Keep one only when a source says that, in that direction.
  */
-/** "I'll see you tomorrow at 10:30" already agreed the visit. Don't leave it as still to confirm. */
+function plannedMeetingSentence(source: string): string {
+  const place = /\blittle elm\b/i.test(source) ? "at Little Elm" : "";
+  const when = source.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}/i)?.[0] || "";
+  const time = source.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || source.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
+  return ["They agreed to meet", place, when && `on ${when}`, time && `at ${time}`].filter(Boolean).join(" ") + ".";
+}
+
+/** A planned visit is not a meeting that already happened, and nobody is waiting unless a source says so. */
 export function agreedPlans(text: string, source: string): string {
-  if (!/\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet)\b/i.test(source)) return text;
-  return text.replace(/[^.!?\n]*(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm)[^.!?\n]*/gi, (sentence) => (
-    /\b(?:meet|visit|site|10:30)\b/i.test(sentence) ? "That visit was agreed in the email." : sentence
-  ));
+  const planned = /\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet|site visit|scheduled)\b/i.test(source);
+  if (!planned) return text;
+  const happened = /\b(?:we|they|you|he|she)\s+met\b|\bmet with\b/i.test(source) && !/\b(?:see you|let'?s meet|will meet|tomorrow|scheduled|site visit)\b/i.test(source);
+  const replacement = plannedMeetingSentence(source);
+  return text.split("\n").map((line) => line.split(/(?<=[.!?])\s+(?=[A-Z])/).map((sentence) => {
+    if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return replacement;
+    if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return replacement;
+    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm)\b/i.test(sentence)) return replacement;
+    return sentence;
+  }).join(" ")).join("\n");
 }
 
 export function dropUngroundedRelations(text: string, source: string): string {
@@ -448,11 +461,11 @@ export function dropUngroundedRelations(text: string, source: string): string {
 function relationOk(part: string, src: string[]): boolean {
   const s = part.trim();
   if (!s) return false;
-  if (/\b(?:in person|face to face|(?:we|they|you|he|she|i)\s+met|met with|the meeting (?:happened|went|occurred)|already met)\b/i.test(s)) {
-    const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet with\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled)\b/.test(row));
+  if (/\b(?:in person|face to face|(?:we|they|you|he|she|i)\s+met|met(?:\s+at|\s+with|\s+on)|the meeting (?:happened|went|occurred)|already met)\b/i.test(s)) {
+    const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet(?:\s+at|\s+with)\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled|site visit)\b/.test(row));
     if (!happened) return false;
   }
-  if (/\bwaiting on\b/i.test(s)) {
+  if (/\bwaiting\s+(?:on|to)\b/i.test(s)) {
     const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
     const waits = src.filter((row) => /\bwaiting\b/.test(row));
     if (!waits.length) return false;

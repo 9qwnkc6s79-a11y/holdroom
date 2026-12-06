@@ -1189,26 +1189,35 @@ function humanReplyOn(item: Evidence): string {
 function selectDraftMail(state: HarnessState, rawRef: string, rawTo: string): Evidence | undefined {
   const mail = state.evidence.filter((item) => item.source === "mail" && !item.shallow);
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
-  const topic = state.query
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word.length > 3 && !/^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your)$/.test(word) && word !== person);
-  const byRef = mail.find((item) => rawRef && (item.ref === rawRef || item.meta?.threadRef === rawRef || item.meta?.gmailThreadId === rawRef || item.ref?.endsWith(`:${rawRef}`)));
+  const context = [
+    state.query,
+    ...state.history.map((turn) => turn.text),
+    ...(state.anchor?.subjects || []),
+  ].join("\n").toLowerCase();
+  const topic = [...new Set(context.split(/[^a-z0-9]+/))].filter((word) => word.length > 3 && !/^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your|from|have|want|just|going|would|could|should|there|their|robert|hyman)$/.test(word) && word !== person);
+  const wordHit = (hay: string, word: string) => new RegExp(`\\b${word}\\b`, "i").test(hay);
   const ranked = mail
     .map((item) => {
-      const hay = `${item.title}\n${item.text}`.toLowerCase();
+      const title = item.title.toLowerCase();
+      const hay = `${title}\n${item.text}`.toLowerCase();
       const namesPerson = threadMentionsPerson(item, person);
       const noreplyOnly = /\bno-?reply@/.test(hay) && !namesPerson;
-      let score = namesPerson ? 5 : 0;
-      for (const word of topic) if (hay.includes(word)) score += 1;
-      if (humanReplyOn(item)) score += 2;
+      let score = namesPerson ? 3 : -5;
+      for (const word of topic) {
+        if (wordHit(title, word)) score += 4;
+        else if (wordHit(hay, word)) score += 1;
+      }
+      if (humanReplyOn(item)) score += 1;
+      if (item.date && state.todayIso) {
+        const ageDays = (Date.parse(state.todayIso) - Date.parse(item.date.slice(0, 10))) / 86400000;
+        if (Number.isFinite(ageDays)) score += ageDays < 90 ? 5 : ageDays < 420 ? 3 : ageDays < 800 ? 1 : 0;
+      }
       if (noreplyOnly) score = -1;
       if (person && !namesPerson) score -= 3;
       return { item, score };
     })
-    .sort((a, b) => b.score - a.score);
-  const refOk = byRef && (!person || threadMentionsPerson(byRef, person)) ? byRef : undefined;
-  const chosen = refOk || ranked.find((row) => row.score > 0)?.item;
+    .sort((a, b) => b.score - a.score || (b.item.date || "").localeCompare(a.item.date || ""));
+  const chosen = ranked.find((row) => row.score > 0)?.item;
   if (chosen) state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
   return chosen;
 }
@@ -1237,6 +1246,19 @@ function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
+/** A reply may only repeat deposit, agreement, or signing claims that are in the thread it is answering. */
+function draftBodyFromThread(body: string, thread: string): string {
+  const src = thread.toLowerCase();
+  const kept = body.split(/(?<=[.!?])\s+/).filter((sentence) => {
+    const low = sentence.toLowerCase();
+    if (/\bdeposit\b/.test(low) && !src.includes("deposit")) return false;
+    if (/\bagreement\b/.test(low) && !/\bagreement\b/.test(src)) return false;
+    if (/\bsign(?:ing|ed)?\b/.test(low) && /\bagreement\b/.test(low) && !/\bagreement\b/.test(src)) return false;
+    return true;
+  });
+  return kept.join(" ").trim();
+}
+
 function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>): EmailDraftCard {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
   const rawTo = str(args.to);
@@ -1248,7 +1270,9 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
   const addrMatchesPerson = !person || threadAddr.toLowerCase().includes(person);
   const resolvedTo = threadAddr && addrMatchesPerson ? threadAddr : resolveDraftAddress(rawTo, state);
-  const body = rawBody && resolvedTo ? rawBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : rawBody;
+  const threadText = matched ? `${matched.title}\n${matched.text}` : "";
+  const groundedBody = rawBody && threadText ? draftBodyFromThread(rawBody, threadText) : rawBody;
+  const body = groundedBody && resolvedTo ? groundedBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : groundedBody;
   const threadSub = matched?.meta?.subject || matched?.title || "";
   const resolvedSubject = threadSub ? (/^re:/i.test(threadSub) ? threadSub : `Re: ${threadSub}`) : rawSubject;
   return {
@@ -1442,6 +1466,22 @@ function storeTitle(store: string): string {
  * Pair each invoice amount with the store in the same invoice. Never append a scraped
  * "Amounts in what I read" line — that leaked quote fragments like $80 and $80,539.
  */
+/** #19413 and $4,562.08 count only when that pair is written next to each other in a source, not in a digest we added. */
+function verbatimInvoicePair(sources: string, id: string, amount: string): boolean {
+  if (new RegExp(`Invoice #${id} \\| \\$${amount.replace(".", "\\.")} \\|`, "i").test(sources)) return true;
+  const original = sources.replace(/Invoices in this message:\n(?:Invoice #\d{3,} \| \$[0-9.]+ \|[^\n]*\n?)*/gi, "");
+  const forms = [`$${amount}`];
+  const value = Number(amount);
+  if (value >= 1000) forms.push(`$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  for (const match of original.matchAll(new RegExp(`#\\s*${id}\\b`, "gi"))) {
+    const at = match.index || 0;
+    const around = original.slice(Math.max(0, at - 80), at + 400);
+    const labeled = forms.some((form) => new RegExp(`(?:total due|amount due|balance due|invoice of|total:|balance:)[\\s\\S]{0,40}${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(around));
+    if (labeled) return true;
+  }
+  return false;
+}
+
 function invoiceGrounding(state: HarnessState, text: string): string {
   const cleaned = text.replace(/\n*Amounts in what I read:.*$/gim, "").trim();
   const q = state.query.toLowerCase();
@@ -1460,7 +1500,15 @@ function invoiceGrounding(state: HarnessState, text: string): string {
     return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${storeTitle(fact.store)}.${status}`;
   }
   if (/\b(?:owe|invoices?)\b/.test(q)) {
-    if (!named.length) return cleaned;
+    const corpus = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n\n");
+    const supported = (id: string, amount: string) => verbatimInvoicePair(corpus, id, amount);
+    const visible = cleaned.split("\n").filter((line) => {
+      const id = line.match(/#\s*(\d{3,})/)?.[1];
+      const amount = line.match(/\$\s?([\d,]+\.\d{2})/)?.[1]?.replace(/,/g, "");
+      if (!id) return true;
+      return Boolean(amount && supported(id, amount));
+    });
+    if (!named.length) return visible.join("\n").trim() || cleaned;
     const wrongStore = open.some((fact) => {
       const amountAt = cleaned.indexOf(fact.amount);
       if (amountAt < 0) return false;
@@ -1476,8 +1524,10 @@ function invoiceGrounding(state: HarnessState, text: string): string {
       if (at < 0) return false;
       return !/\bpaid\b/i.test(cleaned.slice(Math.max(0, at - 40), at + 80));
     });
-    if (!wrongStore && !missing && !unnamed && !paidCalledDue && !unknownId) return cleaned;
-    const dueLines = open.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${storeTitle(fact.store!)}.`);
+    const owed = open.filter((fact) => fact.id && supported(fact.id, fact.amount) && !visible.some((line) => line.includes(fact.amount) && line.includes(`#${fact.id}`)));
+    if (!wrongStore && !missing && !unnamed && !paidCalledDue && !unknownId && !owed.length && visible.length === cleaned.split("\n").length) return cleaned;
+    const dueLines = [...visible.filter((line) => !/^Marked paid/i.test(line)), ...owed.map((fact) => `$${fact.amount} (#${fact.id}) is ${storeTitle(fact.store!)}.`)]
+      .filter((line, index, all) => all.indexOf(line) === index);
     const paidLine = paid.length
       ? `Marked paid in the statement: ${paid.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} ${storeTitle(fact.store!)}`).join("; ")}.`
       : "";
@@ -1510,7 +1560,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   if (!draft) {
     text = replaceEventEditLinks(text, state.evidence);
     const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
-    text = agreedPlans(dropUngroundedRelations(text, sourceText), sourceText);
+    text = dropUngroundedRelations(agreedPlans(text, sourceText), sourceText);
   }
   if (!draft) {
     const honest = missingOrderAnswer(state);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
 import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit, chooseHumanReply, gmailHeader, htmlToText, mailTextForModel } from "./live-sources.ts";
@@ -934,6 +935,76 @@ test("a reply to Robert about the sign uses his thread, not a newer noreply noti
   assert.doesNotMatch(state.emailDraft?.to || "", /hyman\.com|xtrachef|noreply/i);
 });
 
+test("live shapes: the monument quote thread beats the 2024 agreement, and #19413 is not an invoice", () => {
+  const shapes = JSON.parse(readFileSync(new URL("./fixtures/live-shapes-invoice.json", import.meta.url), "utf8")) as {
+    robertThreads: { gmailThreadId: string; subject: string; date: string; address?: string }[];
+    openInvoices: { id: string; amount: string; store: string }[];
+    squareHtml: string;
+  };
+  const [agreement, quote] = shapes.robertThreads;
+  const draft = initHarness({
+    query: "draft a reply to robert about the little elm monument sign quote",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+    history: [{ role: "assistant", text: "Quote For Monument Sign-Little Elm. Robert agreed to a site visit. The quote is $23,484.84." }],
+  });
+  draft.evidence.push(
+    {
+      id: "old",
+      source: "mail",
+      title: agreement.subject,
+      ref: `g0:${agreement.gmailThreadId}`,
+      date: agreement.date,
+      text: "From: Robert Hyman <robert@lnssigns.com>\nPlease sign the agreement and send the deposit invoice for the Prosper and Celina signs.",
+      score: 0.9,
+      meta: { threadRef: `g0:${agreement.gmailThreadId}`, gmailThreadId: agreement.gmailThreadId, accountEmail: "daniel@boundariescoffee.com", replyToEmail: "robert@lnssigns.com", subject: agreement.subject },
+    },
+    {
+      id: "quote",
+      source: "mail",
+      title: quote.subject,
+      ref: `g0:${quote.gmailThreadId}`,
+      date: quote.date,
+      text: `From: Daniel Keene <daniel@boundariescoffee.com>\nTo: Robert Hyman <${quote.address}>\nStarbucks style drawing for the Little Elm monument sign. I'll see you tomorrow at 10:30.`,
+      score: 0.5,
+      meta: { threadRef: `g0:${quote.gmailThreadId}`, gmailThreadId: quote.gmailThreadId, accountEmail: "daniel@boundariescoffee.com", replyToEmail: quote.address, subject: quote.subject },
+    },
+  );
+  applyModelOutput(draft, {
+    text: "",
+    toolCalls: [{
+      name: "email_draft",
+      arguments: {
+        to: "",
+        subject: `Re: ${agreement.subject}`,
+        body: "Hi Robert, I will sign the agreement and send the deposit invoice.",
+        thread_ref: agreement.gmailThreadId,
+      },
+    }],
+  });
+  assert.equal(draft.emailDraft?.gmailThreadId, quote.gmailThreadId);
+  assert.equal(draft.emailDraft?.to, quote.address);
+  assert.doesNotMatch(draft.emailDraft?.body || "", /deposit|agreement/i);
+
+  const html = shapes.squareHtml;
+  const text = mailTextForModel(`Hello Daniel Keene, You have received an invoice of $753.75 from Tacos Y Rocky.\n\n${htmlToText(html)}`);
+  const digest = text.split("Invoices in this message:")[1] || "";
+  assert.match(digest, /Invoice #1922 \| \$753\.75 \| Prosper \| open/);
+  assert.doesNotMatch(digest, /19413|4562\.08|4,562\.08/);
+  const owe = initHarness({ query: "do i owe tacos y rocky anything", connected: ["google"], todayIso: "2026-12-06" });
+  const others = shapes.openInvoices.filter((row) => row.id !== "1922").map((row) => `You have an invoice waiting (#${row.id})\nOverdue since December 2, 2026\nTotal Due $${row.amount}\n${row.store}`).join("\n\n");
+  owe.evidence.push({ id: "sq", source: "mail", title: "You have an invoice waiting (#1922)", text: `${text}\n\n${others}`, score: 0.9 });
+  applyModelOutput(owe, {
+    text: shapes.openInvoices.map((row) => `$${row.amount} (#${row.id}) is ${row.store}.`).concat("$4562.08 (#19413) is Prosper.").join("\n"),
+    toolCalls: [],
+  }, "answer");
+  for (const row of shapes.openInvoices) {
+    assert.match(owe.answer || "", new RegExp(row.amount.replace(".", "\\.")));
+    assert.match(owe.answer || "", new RegExp(`#${row.id}`));
+  }
+  assert.doesNotMatch(owe.answer || "", /19413|4562\.08|4,562\.08/);
+});
+
 test("a Square reminder does not turn adjacent HTML digits into an extra invoice", () => {
   const html = [
     "<div>Tacos y Rocky Invoice - Prosper 11/23/2026</div>",
@@ -971,7 +1042,7 @@ test("Square invoice HTML supplies the store and number the short plain part lea
   assert.match(body, /Overdue since November 25/);
   const text = mailTextForModel(body);
   assert.match(text, /Invoice #1922 \| \$753\.75 \| Prosper \| open/);
-  const receipt = mailTextForModel("You paid an invoice! (#1771)\nProsper\nTotal $100.00");
+  const receipt = mailTextForModel("You paid an invoice! (#1771)\nProsper\nTotal Due $100.00");
   assert.match(receipt, /Invoice #1771 \| \$100\.00 \| Prosper \| paid/);
   const labeledPaid = mailTextForModel("Invoice #1800\nTotal: $40.00\nProsper\nStatus: Paid");
   assert.match(labeledPaid, /\| open/);
@@ -1054,9 +1125,13 @@ test("a planned site visit is not reported as a meeting that already happened, a
     text: "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm.",
     score: 0.9,
   });
-  applyModelOutput(agreed, { text: "The Nov 25 10:30 site visit is still to confirm.", toolCalls: [] }, "answer");
-  assert.match(agreed.answer || "", /agreed/i);
-  assert.doesNotMatch(agreed.answer || "", /still to confirm|unconfirmed/i);
+  applyModelOutput(agreed, {
+    text: "Robert Hyman and Daniel Keene met at the Little Elm location on November 25. Robert is waiting to meet with Daniel. The Nov 25 10:30 site visit is still to confirm.",
+    toolCalls: [],
+  }, "answer");
+  assert.match(agreed.answer || "", /agreed to meet/i);
+  assert.match(agreed.answer || "", /Little Elm/);
+  assert.doesNotMatch(agreed.answer || "", /met at|waiting to meet|waiting on|still to confirm/i);
 });
 
 test("a status brief that already read its threads writes once instead of starting another tool round", async () => {
