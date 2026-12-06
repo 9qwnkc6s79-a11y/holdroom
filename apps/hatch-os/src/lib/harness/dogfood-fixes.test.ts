@@ -346,9 +346,9 @@ test("availability gather lists calendar events and never says free on an empty 
             hits: [
               { title: "Ev Homeschool", date: "2026-12-04", body: "2026-12-04 09:00–12:00 (9:00 AM–12:00 PM) — Ev Homeschool" },
               { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle" },
-              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle" },
+              { title: "Shankle", date: "2026-12-04", body: "2026-12-04 13:00–13:30 (1:00 PM–1:30 PM) — Shankle (with Daniel Keene)" },
               { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party" },
-              { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party" },
+              { title: "Heather party", date: "2026-12-04", body: "2026-12-04 19:00–20:00 (7:00 PM–8:00 PM) — Heather party (with Daniel Keene) @ Patio" },
             ],
           };
         },
@@ -431,6 +431,42 @@ test("drafts do not keep a placeholder recipient when the thread has a real addr
   assert.doesNotMatch(state.emailDraft?.body || "", /example\.com/i);
 });
 
+test("a reply to Robert keeps his address when the read drops the From header", async () => {
+  const result = await runToCompletion(
+    initHarness({ query: "draft a reply to robert saying go ahead with the starbucks style drawing", connected: ["google"], todayIso: "2026-11-27" }),
+    {
+      tools: {
+        async search(source: SourceKind) {
+          if (source !== "mail") return { ok: true, hits: [] };
+          return {
+            ok: true,
+            hits: [{
+              title: "Starbucks style drawing",
+              ref: "g0:thread-robert",
+              from: '"Robert Hyman" <robert@hyman.com>',
+              snippet: "3 message(s). Latest: the starbucks style drawing is ready for a yes",
+            }],
+          };
+        },
+        async read() {
+          return {
+            ok: true,
+            title: "Starbucks style drawing",
+            text: `The starbucks style drawing is ready for a yes. ${"Please confirm the cabinet and the stone base. ".repeat(6)}`,
+          };
+        },
+      },
+      runNamed: async () => { throw new Error("no extra tools"); },
+      model: async () => ({
+        text: "",
+        toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks style drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
+      }),
+    },
+  );
+  assert.equal(result.emailDraft?.to, "robert@hyman.com");
+  assert.match(result.emailDraft?.body || "", /Hi Robert/);
+});
+
 test("a reply to Robert is not addressed to someone else on another thread", () => {
   const state = initHarness({
     query: "draft a reply to robert saying go ahead with the starbucks style drawing",
@@ -465,11 +501,13 @@ test("a reply to Robert is not addressed to someone else on another thread", () 
 });
 
 const TACO_INVOICES = [
-  "Tacos Y Rocky invoices",
+  "Tacos Y Rocky statement. Little Elm is one shop and Prosper is the other.",
+  "Previous balance $47,168.48",
+  "Year to date payments $423,367.56",
   "Invoice #1922",
   "Vendor Invoice - Prosper 11/23/2026",
   "$753.75 Due on November 25, 2026",
-  "",
+  "Tax $53.75",
   "Invoice #1923",
   "Vendor Invoice - Little Elm 11/24/2026",
   "$514.20 Due on November 24, 2026",
@@ -487,8 +525,8 @@ test("taco invoices keep each amount with its own store and never dump scraped f
   assert.match(owe.answer || "", /Prosper/);
   assert.match(owe.answer || "", /\$514\.20/);
   assert.match(owe.answer || "", /Little Elm/);
-  assert.doesNotMatch(owe.answer || "", /Amounts in what I read/);
-  assert.doesNotMatch(owe.answer || "", /\$80,539|\$43,674|\$71,280/);
+  assert.doesNotMatch(owe.answer || "", /Amounts in what I read|Here's what those invoices say/);
+  assert.doesNotMatch(owe.answer || "", /\$80,539|\$43,674|\$71,280|47,168\.48|423,367\.56/);
   const prosper = (owe.answer || "").split("\n").find((line) => line.includes("753.75")) || "";
   assert.match(prosper, /Prosper/);
   assert.doesNotMatch(prosper, /Little Elm/);

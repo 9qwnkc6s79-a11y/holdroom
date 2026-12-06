@@ -330,12 +330,22 @@ function activitySource(source: SourceKind, connected: string[]): ActivitySource
   return "library";
 }
 
+function emailInText(raw: string | undefined): string {
+  const text = String(raw || "");
+  const angle = /<([^>\s]+@[^>\s]+)>/.exec(text);
+  if (angle) return angle[1].trim();
+  const bare = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/.exec(text);
+  return bare ? bare[1].trim() : "";
+}
+
 function addEvidence(state: HarnessState, item: Evidence) {
   const key = `${item.source}:${item.ref || item.title}`.toLowerCase();
   const existing = state.evidence.find((e) => `${e.source}:${e.ref || e.title}`.toLowerCase() === key);
   if (existing) {
     if (item.text.length > existing.text.length) {
-      existing.text = item.text;
+      const keptFrom = existing.text.match(/^From:.*$/m)?.[0];
+      // A full read can be longer and still drop the search-hit From header. Keep it.
+      existing.text = keptFrom && !/^From:/im.test(item.text) && !emailInText(item.text) ? `${keptFrom}\n${item.text}` : item.text;
       existing.shallow = item.shallow;
     }
     if (item.meta) existing.meta = { ...(existing.meta || {}), ...item.meta };
@@ -497,11 +507,18 @@ function claimsFree(text: string): boolean {
 }
 
 function eventSpan(line: string): { start: number; end: number; title: string } {
-  const title = (line.split("—").pop() || line).trim();
-  const m = line.match(/(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})/);
+  const title = (line.split("—").pop() || line).replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s.+$/i, "").trim();
+  const m = line.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
   if (!m) return { start: 0, end: 24 * 60, title };
   const toMin = (h: string, min: string) => Number(h) * 60 + Number(min);
   return { start: toMin(m[1], m[2]), end: toMin(m[3], m[4]), title };
+}
+
+/** Same appointment from two Google accounts, one of them with "(with …)", is one event. */
+function eventKey(line: string): string {
+  const ev = eventSpan(line);
+  const wall = line.match(/(\d{1,2}:\d{2}\s*[AP]\.?M\.?)/i)?.[1]?.toLowerCase().replace(/\s+/g, "") || String(ev.start);
+  return `${ev.title.toLowerCase().replace(/\s+/g, " ")}|${wall}`;
 }
 
 /** Afternoon asks keep events that run past noon. Morning-only events stay out. Same event from two accounts is listed once. */
@@ -511,11 +528,11 @@ function calendarLinesForAsk(lines: string[], query: string): string[] {
   const kept: string[] = [];
   for (const line of lines) {
     const ev = eventSpan(line);
-    const key = `${ev.title.toLowerCase()}|${ev.start}`;
+    const key = eventKey(line);
     if (seen.has(key)) continue;
     seen.add(key);
     if (afternoon && ev.end <= 12 * 60 && ev.start < 12 * 60) continue;
-    kept.push(line);
+    kept.push(line.replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s[^—\n]+$/i, "").trim());
   }
   return kept;
 }
@@ -699,15 +716,19 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
           .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor, newestDate) }))
           .sort((a, b) => b.score - a.score);
         rankedHits.slice(0, 6).forEach(({ hit, score }) => {
+          const fromLine = hit.from ? `From: ${hit.from}` : "";
+          const reply = emailInText(hit.from || "");
+          const searchMeta = reply ? { replyToEmail: reply } : undefined;
           if (hit.body && hit.body.length > 80) {
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: hit.body, score });
+            const text = fromLine && !hit.body.includes(hit.from || "\u0000") ? `${fromLine}\n${hit.body}` : hit.body;
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text, score, meta: searchMeta });
           } else if (hit.ref && state.evidence.some((e) => e.ref === hit.ref && !e.shallow)) {
             // Already read this one in full.
           } else if (hit.ref && stepReads.length < maxReads && step.source !== "calendar") {
             stepReads.push({ op: "read", source: step.source, ref: hit.ref, title: hit.title, score });
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: hit.snippet || "", score, shallow: true });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: true, meta: searchMeta });
           } else {
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [hit.from ? `From: ${hit.from}` : "", hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar" });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar", meta: searchMeta });
           }
         });
         allReads.push(...stepReads);
@@ -1080,14 +1101,19 @@ function namedAddresses(state: HarnessState): NamedAddress[] {
   const push = (name: string, email: string) => {
     const addr = email.trim();
     if (!addr.includes("@") || PLACEHOLDER_EMAIL.test(addr)) return;
-    if (out.some((row) => row.email.toLowerCase() === addr.toLowerCase())) return;
+    const prior = out.find((row) => row.email.toLowerCase() === addr.toLowerCase());
+    if (prior) {
+      if (name.trim() && !prior.name.toLowerCase().includes(name.trim().toLowerCase())) prior.name = `${prior.name} ${name}`.trim();
+      return;
+    }
     out.push({ name: name.trim(), email: addr });
   };
-  for (const item of state.evidence) {
-    if (item.meta?.replyToEmail) push("", item.meta.replyToEmail);
-    const from = `${item.title}\n${item.text}`;
-    for (const match of from.matchAll(/From:\s*([^<\n]*?)\s*<?([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})>?/gi)) {
-      push(match[1] || "", match[2]);
+  const blobs = state.evidence.map((item) => ({ name: item.title, text: `${item.title}\n${item.text}`, reply: item.meta?.replyToEmail || "" }));
+  for (const blob of blobs) {
+    if (blob.reply) push(blob.name, blob.reply);
+    for (const match of blob.text.matchAll(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)) {
+      const at = match.index || 0;
+      push(blob.text.slice(Math.max(0, at - 80), at), match[1]);
     }
   }
   for (const email of state.anchor?.emails || []) push("", email);
@@ -1098,12 +1124,15 @@ function namedAddresses(state: HarnessState): NamedAddress[] {
 function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   const people = namedAddresses(state);
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const localOf = (email: string) => email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
   const matchesPerson = (row: NamedAddress) => {
     if (!person) return false;
-    const local = row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
-    return row.name.toLowerCase().includes(person) || local.includes(person);
+    if (localOf(row.email).includes(person)) return true;
+    const near = (row.name.split(/[<\n]/).pop() || row.name).slice(-40);
+    return new RegExp(`\\b${person}\\b`, "i").test(near);
   };
-  const named = people.find(matchesPerson);
+  const hits = people.filter(matchesPerson);
+  const named = hits.find((row) => localOf(row.email).includes(person)) || hits[0];
   if (named) return named.email;
   if (person) {
     const local = rawTo.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
@@ -1241,17 +1270,41 @@ interface InvoiceFact {
   id?: string;
 }
 
+function closestBefore(text: string, index: number, re: RegExp, max: number): string | undefined {
+  let best: { dist: number; value: string } | undefined;
+  for (const match of text.matchAll(re)) {
+    const at = match.index || 0;
+    if (at > index) continue;
+    const dist = index - at;
+    if (dist > max) continue;
+    const value = match[1] || match[2];
+    if (!value) continue;
+    if (!best || dist < best.dist) best = { dist, value };
+  }
+  return best?.value;
+}
+
+/** One due amount per invoice. Statement totals ($47,168.48, $423,367.56) are not that invoice. */
 function parseInvoiceFacts(text: string): InvoiceFact[] {
   const facts: InvoiceFact[] = [];
-  const chunks = text.split(/\n\s*\n|(?=Invoice\s*#)/i);
-  for (const chunk of chunks) {
-    const id = chunk.match(/\binvoice\s*#\s*(\d{3,})\b/i)?.[1] || chunk.match(/#\s*(\d{3,})\b/)?.[1];
-    const store = chunk.match(STORE_RE)?.[1];
-    for (const match of chunk.matchAll(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})\b/g)) {
-      const amount = match[1].replace(/,/g, "");
-      if (facts.some((fact) => fact.amount === amount && fact.id === id)) continue;
-      facts.push({ amount, store, id });
+  const lines = text.split(/\n/);
+  let offset = 0;
+  for (const line of lines) {
+    const skip = /\b(subtotal|tax|tip|ytd|year to date|outstanding|previous balance|statement|amount paid|payments)\b/i.test(line);
+    const due = /\b(due|amount due|balance due|total due|pay)\b/i.test(line);
+    if (!skip && due) {
+      const match = line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})\b/);
+      if (match && match.index !== undefined) {
+        const at = offset + match.index;
+        const amount = match[1].replace(/,/g, "");
+        const id = closestBefore(text, at, /\binvoice\s*#\s*(\d{3,})\b|#\s*(\d{3,})\b/gi, 500);
+        const store = closestBefore(text, at, new RegExp(STORE_RE.source, "gi"), 500);
+        if (!facts.some((fact) => fact.id && fact.id === id) && !facts.some((fact) => fact.amount === amount)) {
+          facts.push({ amount, store, id });
+        }
+      }
     }
+    offset += line.length + 1;
   }
   return facts;
 }
@@ -1305,8 +1358,9 @@ function invoiceGrounding(state: HarnessState, text: string): string {
     });
     const missing = facts.some((fact) => !cleaned.includes(fact.amount));
     if (!wrongStore && !missing) return cleaned;
-    const lines = facts.map((fact) => `- $${fact.amount}${fact.id ? ` (#${fact.id})` : ""}${fact.store ? ` — ${storeTitle(fact.store)}` : ""}`);
-    return `Here's what those invoices say:\n\n${lines.join("\n")}`;
+    return facts
+      .map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${fact.store ? storeTitle(fact.store) : "listed on the invoice"}.`)
+      .join("\n");
   }
   return cleaned;
 }
