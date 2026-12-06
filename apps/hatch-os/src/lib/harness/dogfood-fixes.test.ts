@@ -4,7 +4,7 @@ import test from "node:test";
 import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
 import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit, chooseHumanReply, gmailHeader, htmlToText, mailTextForModel } from "./live-sources.ts";
 import { buildCorpus, verifyAnswer } from "./verify.ts";
-import { advance, applyModelOutput, buildRequest, initHarness, missingOrderAnswer, recencyBonus, runToCompletion, type SourceKind } from "./engine.ts";
+import { advance, applyModelOutput, buildRequest, draftDebugEnabled, initHarness, missingOrderAnswer, recencyBonus, runToCompletion, type SourceKind } from "./engine.ts";
 import { analyzeIntent, hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
 import { diffEthics, defaultEthics } from "../ethics.ts";
 import { extractGmailPayload, formatGmailThread } from "../connector-read.ts";
@@ -1168,7 +1168,7 @@ test("a planned site visit is not reported as a meeting that already happened, a
   });
   agreed.evidence[0].text += "\nDate: Nov 24, 2026, 8:13 AM CT\nDate: Nov 20, 2026, 10:32 AM CT\nDaniel: Proceed. Site plan attached.";
   applyModelOutput(agreed, {
-    text: "They agreed to meet at Little Elm on Nov 24 at 8:13 AM. They also agreed to meet on Nov 20 at 10:32 AM. The site plan still needs confirming and sending.",
+    text: "They agreed to meet at Little Elm on Nov 24 at 8:13 AM. They also agreed to meet on Nov 20 at 10:32 AM. The site plan still needs confirming and sending. Next steps: Confirm the meeting details with Robert Hyman. The visit is tentatively scheduled. It is pending a site meeting.",
     toolCalls: [],
   }, "answer");
   assert.match(agreed.answer || "", /agreed to meet/i);
@@ -1176,7 +1176,7 @@ test("a planned site visit is not reported as a meeting that already happened, a
   assert.match(agreed.answer || "", /Nov 25/);
   assert.match(agreed.answer || "", /10:30 AM/);
   assert.match(agreed.answer || "", /site plan was already sent/i);
-  assert.doesNotMatch(agreed.answer || "", /8:13|10:32|met at|waiting to meet|needs confirming|needs sending/i);
+  assert.doesNotMatch(agreed.answer || "", /8:13|10:32|met at|waiting to meet|needs confirming|needs sending|confirm the meeting|tentatively|pending a site meeting/i);
 });
 
 test("a status brief that already read its threads writes once instead of starting another tool round", async () => {
@@ -1200,4 +1200,91 @@ test("a status brief that already read its threads writes once instead of starti
   applyModelOutput(state, { text: "", toolCalls: [{ name: "email_search", arguments: { query: "monument sign" } }] }, next.request.purpose);
   assert.notEqual(state.phase, "tools");
   assert.equal(state.phase, "synth");
+});
+
+test("draft debug is on for preview QA and off in production", () => {
+  const prevDebug = process.env.HATCH_DRAFT_DEBUG;
+  const prevEnv = process.env.VERCEL_ENV;
+  delete process.env.HATCH_DRAFT_DEBUG;
+  process.env.VERCEL_ENV = "production";
+  assert.equal(draftDebugEnabled(), false);
+  process.env.VERCEL_ENV = "preview";
+  assert.equal(draftDebugEnabled(), true);
+  process.env.HATCH_DRAFT_DEBUG = "0";
+  assert.equal(draftDebugEnabled(), false);
+  process.env.HATCH_DRAFT_DEBUG = "1";
+  process.env.VERCEL_ENV = "production";
+  assert.equal(draftDebugEnabled(), true);
+  if (prevDebug === undefined) delete process.env.HATCH_DRAFT_DEBUG;
+  else process.env.HATCH_DRAFT_DEBUG = prevDebug;
+  if (prevEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = prevEnv;
+});
+
+test("the chat loop reads the monument quote even when relevance ranks the 2024 agreement first", async () => {
+  const prevDebug = process.env.HATCH_DRAFT_DEBUG;
+  process.env.HATCH_DRAFT_DEBUG = "1";
+  const quote = "1a20de84a50e3ce0";
+  const agreement = "192c48a0bc68177a";
+  const reads: string[] = [];
+  const hits = [
+    { title: "Re: Agreement For Signage Attached", ref: `g0:${agreement}`, date: "2024-10-25", from: "Robert Hyman <robert@lnssigns.com>", replyTo: "robert@lnssigns.com", snippet: "Please sign the agreement and send a check." },
+    { title: "Signage invoice follow up", ref: "g0:signage-follow", date: "2026-06-01", from: "Robert Hyman <robert@lnssigns.com>", replyTo: "robert@lnssigns.com", snippet: "signage balance" },
+    { title: "Re: drawings", ref: "g0:drawings", date: "2026-08-01", from: "Robert Hyman <robert@lnssigns.com>", replyTo: "robert@lnssigns.com", snippet: "drawings" },
+    { title: "Re: 10 Days Out from the Show... Texas Restaurant Industry Update", ref: "g0:19f25b53e43bdcc1", date: "2026-12-04", from: "news@mailchimp.com", headers: "List-Unsubscribe: <mailto:unsub@mailchimp.com>\nPrecedence: bulk\nIn-Reply-To: <campaign@mail.mcsv.net>", snippet: "Texas restaurant show" },
+    { title: "Quote For Monument Sign-Little Elm", ref: `g0:${quote}`, date: "2025-11-25", from: "Daniel Keene <daniel@boundariescoffee.com>", replyTo: "robert@lnssigns.com", headers: "From: Daniel Keene <daniel@boundariescoffee.com>\nTo: Robert Hyman <robert@lnssigns.com>", snippet: "site plan" },
+    { title: "Lunch", ref: "g0:lunch", date: "2026-09-01", from: "Robert Hyman <robert@lnssigns.com>", replyTo: "robert@lnssigns.com", snippet: "lunch tomorrow" },
+  ];
+  const state = initHarness({ query: "draft a reply to robert about the sign", connected: ["google"], todayIso: "2026-12-06" });
+  const result = await runToCompletion(state, {
+    tools: {
+      async search(source: SourceKind) {
+        if (source !== "mail") return { ok: true, hits: [] };
+        return { ok: true, hits };
+      },
+      async read(_source, ref) {
+        reads.push(String(ref));
+        const id = String(ref).split(":")[1];
+        if (id === quote) {
+          return {
+            ok: true,
+            title: "Quote For Monument Sign-Little Elm",
+            date: "2025-11-25",
+            text: "From: Daniel Keene <daniel@boundariescoffee.com>\nTo: Robert Hyman <robert@lnssigns.com>\nI'll see you tomorrow at 10:30 at Little Elm. Site plan attached.",
+            meta: { gmailThreadId: quote, threadRef: `g0:${quote}`, replyToEmail: "robert@lnssigns.com", accountEmail: "daniel@boundariescoffee.com", subject: "Quote For Monument Sign-Little Elm" },
+          };
+        }
+        return {
+          ok: true,
+          title: "Re: Agreement For Signage Attached",
+          date: "2024-10-25",
+          text: "From: Robert Hyman <robert@lnssigns.com>\nPlease sign the agreement and send a check or ACH for payment.",
+          meta: { gmailThreadId: id, threadRef: String(ref), replyToEmail: "robert@lnssigns.com", accountEmail: "daniel@boundariescoffee.com", subject: "Re: Agreement For Signage Attached" },
+        };
+      },
+    },
+    runNamed: async () => { throw new Error("the draft is built by the harness, not by running email_draft"); },
+    model: async () => ({
+      text: "",
+      toolCalls: [{
+        name: "email_draft",
+        arguments: {
+          to: "",
+          subject: "Re: Agreement For Signage Attached",
+          thread_ref: agreement,
+          body: "Hi Robert, I can send a check or ACH for payment. I'll also send over payment via ACH. I'll date and email back the signed agreement.",
+        },
+      }],
+    }),
+  });
+  if (prevDebug === undefined) delete process.env.HATCH_DRAFT_DEBUG;
+  else process.env.HATCH_DRAFT_DEBUG = prevDebug;
+  assert.ok(reads.includes(`g0:${quote}`), `reads were ${reads.join(", ")}`);
+  assert.equal(result.emailDraft?.gmailThreadId, quote);
+  assert.notEqual(result.emailDraft?.gmailThreadId, agreement);
+  assert.equal(result.emailDraft?.to, "robert@lnssigns.com");
+  assert.equal(result.emailDraft?.debug?.chosenId, quote);
+  assert.ok((result.emailDraft?.debug?.drops.length || 0) >= 2);
+  assert.ok(result.emailDraft?.debug?.candidates.some((row) => row.id === agreement));
+  assert.doesNotMatch(result.emailDraft?.body || "", /check|ACH|payment|signed agreement/i);
 });

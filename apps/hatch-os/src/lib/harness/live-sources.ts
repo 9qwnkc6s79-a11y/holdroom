@@ -285,15 +285,15 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
   const perAccount = await Promise.all(
     usable.map(async (account, index) => {
       const listRes = await getJsonResult<{ threads?: { id: string; snippet?: string }[] }>(
-        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${/\b(?:invoice|owe|tacos)\b/i.test(query) ? 20 : 8}&q=${encodeURIComponent(query)}`,
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${/\b(?:invoice|owe|tacos)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8}&q=${encodeURIComponent(query)}`,
         account.accessToken,
       );
       if (!listRes.ok) return { ok: false as const, err: listRes, hits: [] as Hit[] };
-      const threads = (listRes.data.threads || []).slice(0, /\b(?:invoice|owe|tacos)\b/i.test(query) ? 20 : 8);
+      const threads = (listRes.data.threads || []).slice(0, /\b(?:invoice|owe|tacos)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8);
       const metas = await Promise.all(
         threads.map((thread) =>
           getJsonResult<{ id: string; messages?: { snippet?: string; internalDate?: string; payload?: GmailPart }[] }>(
-            `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(thread.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Reply-To&metadataHeaders=Sender&metadataHeaders=Date`,
+            `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(thread.id)}?format=metadata&${["Subject", "From", "To", "Cc", "Reply-To", "Sender", "Date", "List-Unsubscribe", "List-Id", "Precedence", "In-Reply-To"].map((name) => `metadataHeaders=${encodeURIComponent(name)}`).join("&")}`,
             account.accessToken,
           ),
         ),
@@ -314,12 +314,17 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
           })),
           account.email,
         );
+        const headers = meta.messages!.flatMap((message) => ["From", "To", "Cc", "Reply-To", "List-Unsubscribe", "List-Id", "Precedence", "In-Reply-To"].flatMap((name) => {
+          const value = gmailHeader(message.payload, name);
+          return value ? [`${name}: ${value}`] : [];
+        })).join("\n");
         hits.push({
           title: gmailHeader(first.payload, "Subject") || "(no subject)",
           ref: `g${index}:${threadId}`,
           date: last.internalDate ? new Date(Number(last.internalDate)).toISOString().slice(0, 10) : undefined,
           from: gmailHeader(last.payload, "From"),
           replyTo: replyTo || undefined,
+          headers,
           snippet: `${meta.messages!.length} message(s). Latest: ${last.snippet || ""}`.slice(0, 240),
           url: gmailThreadUrl(threadId, account.email),
         });

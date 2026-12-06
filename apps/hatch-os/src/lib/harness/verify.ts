@@ -477,7 +477,7 @@ export function agreedPlans(text: string, source: string): string {
   return text.split("\n").map((line) => line.split(/(?<=[.!?])\s+(?=[A-Z])/).map((sentence) => {
     if (!happened && /\bmet(?:\s+at|\s+with|\s+on)\b/i.test(sentence)) return replacement;
     if (/\bwaiting\s+(?:on|to)\b/i.test(sentence) && !/\bwaiting\b/i.test(source)) return replacement;
-    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm|needs? confirming|needs? sending|still needs? to (?:be )?sent)\b/i.test(sentence)) {
+    if (/\b(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm|needs? confirming|needs? sending|still needs? to (?:be )?sent|confirm the (?:meeting|visit|details)|tentatively scheduled|pending a (?:site )?(?:meeting|visit))\b/i.test(sentence)) {
       return sent && /\bsite plan\b/i.test(sentence) ? "The site plan was already sent." : replacement;
     }
     const aboutVisit = /\b(?:meet|visit|agreed)\b/i.test(sentence);
