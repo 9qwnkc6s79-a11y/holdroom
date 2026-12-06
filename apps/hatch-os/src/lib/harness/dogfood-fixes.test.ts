@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
-import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit } from "./live-sources.ts";
+import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit, chooseHumanReply } from "./live-sources.ts";
 import { buildCorpus, verifyAnswer } from "./verify.ts";
 import { advance, applyModelOutput, buildRequest, initHarness, missingOrderAnswer, recencyBonus, runToCompletion, type SourceKind } from "./engine.ts";
 import { analyzeIntent, hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
@@ -145,6 +145,14 @@ test("availability asks list the whole calendar window; keyword asks still filte
   const { emptyCalendarAnswer } = await import("./engine.ts");
   const lunch = analyzeIntent("do i have lunch with sarah friday", { connected: new Set(["google"]), history: [], todayIso: "2026-11-30" } as never);
   assert.equal(emptyCalendarAnswer({ intent: lunch, evidence: [{ id: "calendar", source: "calendar", title: "Events", text: "No events in that window.", score: 0.9 }] } as never), undefined);
+});
+
+test("Friday December 4 is that date, not the next Friday", () => {
+  const upcoming = analyzeIntent("am i free friday afternoon", { connected: new Set(["google"]), history: [], todayIso: "2026-12-06" });
+  assert.deepEqual(upcoming.dateRange, { from: "2026-12-11", to: "2026-12-11" });
+  const pinned = analyzeIntent("am i free Friday December 4 afternoon", { connected: new Set(["google"]), history: [], todayIso: "2026-12-06" });
+  assert.equal(pinned.kind, "schedule");
+  assert.deepEqual(pinned.dateRange, { from: "2026-12-04", to: "2026-12-04" });
 });
 
 test("a bare 'sign' status ask searches signage, not every 'please sign'", () => {
@@ -431,6 +439,47 @@ test("drafts do not keep a placeholder recipient when the thread has a real addr
   assert.doesNotMatch(state.emailDraft?.body || "", /example\.com/i);
 });
 
+test("a Gmail thread's SES Reply-To does not beat Robert's From address", () => {
+  assert.equal(
+    chooseHumanReply([{ from: "Robert Hyman <robert@hyman.com>", replyTo: "0100018abc123@email.amazonses.com" }]),
+    "robert@hyman.com",
+  );
+  assert.equal(
+    chooseHumanReply([{ from: "Robert Hyman <0100018abc123@email.amazonses.com>", sender: "robert@hyman.com", replyTo: "0100018abc123@email.amazonses.com" }]),
+    "robert@hyman.com",
+  );
+});
+
+test("SES reply-to is never the draft recipient when Robert's own address is on the thread", () => {
+  const state = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Starbucks style drawing",
+    text: [
+      "From: Robert Hyman, Hyman Sign Company, sent with Amazon Simple Email Service <0100018abc123@email.amazonses.com>",
+      "Reply-To: 0100018abc123@email.amazonses.com",
+      "",
+      "The starbucks style drawing is attached.",
+      "",
+      "Robert Hyman",
+      "robert@hyman.com",
+    ].join("\n"),
+    score: 0.9,
+    meta: { replyToEmail: "0100018abc123@email.amazonses.com", subject: "Starbucks style drawing" },
+  });
+  applyModelOutput(state, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks style drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
+  });
+  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+  assert.doesNotMatch(state.emailDraft?.to || "", /amazonses/i);
+});
+
 test("a reply to Robert keeps his address when the read drops the From header", async () => {
   const result = await runToCompletion(
     initHarness({ query: "draft a reply to robert saying go ahead with the starbucks style drawing", connected: ["google"], todayIso: "2026-11-27" }),
@@ -501,16 +550,21 @@ test("a reply to Robert is not addressed to someone else on another thread", () 
 });
 
 const TACO_INVOICES = [
-  "Tacos Y Rocky statement. Little Elm is one shop and Prosper is the other.",
+  "Tacos Y Rocky",
   "Previous balance $47,168.48",
   "Year to date payments $423,367.56",
+  "Invoice #1940",
+  "Total: $672.00",
+  "Location: Little Elm",
+  "Invoice #1939",
+  "Amount due $560.25",
+  "Prosper",
   "Invoice #1922",
-  "Vendor Invoice - Prosper 11/23/2026",
-  "$753.75 Due on November 25, 2026",
-  "Tax $53.75",
+  "Total: $753.75",
+  "Store: Prosper",
   "Invoice #1923",
-  "Vendor Invoice - Little Elm 11/24/2026",
-  "$514.20 Due on November 24, 2026",
+  "Balance: $514.20",
+  "Little Elm",
 ].join("\n");
 
 test("taco invoices keep each amount with its own store and never dump scraped fragments", () => {
@@ -522,10 +576,10 @@ test("taco invoices keep each amount with its own store and never dump scraped f
   applyModelOutput(owe, { text: "You owe $514.20 at Little Elm.\n\nAmounts in what I read: $80, $13, $80,539, $43,674, $36,865, $71,280.", toolCalls: [] }, "answer");
   assert.match(owe.answer || "", /\$753\.75/);
   assert.match(owe.answer || "", /#1922/);
-  assert.match(owe.answer || "", /Prosper/);
+  assert.match(owe.answer || "", /\$672\.00/);
+  assert.match(owe.answer || "", /\$560\.25/);
   assert.match(owe.answer || "", /\$514\.20/);
-  assert.match(owe.answer || "", /Little Elm/);
-  assert.doesNotMatch(owe.answer || "", /Amounts in what I read|Here's what those invoices say/);
+  assert.doesNotMatch(owe.answer || "", /Amounts in what I read|Here's what those invoices say|listed on the invoice|couldn't name/);
   assert.doesNotMatch(owe.answer || "", /\$80,539|\$43,674|\$71,280|47,168\.48|423,367\.56/);
   const prosper = (owe.answer || "").split("\n").find((line) => line.includes("753.75")) || "";
   assert.match(prosper, /Prosper/);

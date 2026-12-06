@@ -339,7 +339,9 @@ export function analyzeIntent(
   if (opts.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(opts.todayIso)) {
     const base = new Date(`${opts.todayIso}T12:00:00Z`);
     const day = (n: number) => new Date(base.getTime() + n * 86400000).toISOString().slice(0, 10);
-    if (/\b(tmrw|tmr|tomorrow)\b/.test(lower)) dateRange = { from: day(1), to: day(1) };
+    const explicit = explicitCalendarDate(lower, opts.todayIso);
+    if (explicit) dateRange = explicit;
+    else if (/\b(tmrw|tmr|tomorrow)\b/.test(lower)) dateRange = { from: day(1), to: day(1) };
     else if (/\btoday\b/.test(lower)) dateRange = { from: day(0), to: day(0) };
     else if (/\bnext week\b/.test(lower)) dateRange = { from: day(7 - base.getUTCDay() + 1), to: day(7 - base.getUTCDay() + 7) };
     else if (/\b(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday)?\b/.test(lower) && (kind === "schedule" || followUp)) {
@@ -353,6 +355,34 @@ export function analyzeIntent(
   }
 
   return { kind, needsTools, sources, dateRange, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+}
+
+const MONTH_NUM: Record<string, number> = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6,
+  jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+/** "Friday December 4" is that calendar day, not whichever Friday is coming up. */
+function explicitCalendarDate(lower: string, todayIso: string): { from: string; to: string } | undefined {
+  const named = lower.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?\b/);
+  const numeric = lower.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(20\d{2}))?\b/);
+  let month = 0;
+  let day = 0;
+  let year = Number(todayIso.slice(0, 4));
+  if (named) {
+    month = MONTH_NUM[named[1]] || 0;
+    day = Number(named[2]);
+    if (named[3]) year = Number(named[3]);
+  } else if (numeric) {
+    month = Number(numeric[1]);
+    day = Number(numeric[2]);
+    if (numeric[3]) year = Number(numeric[3]);
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const parsed = new Date(`${iso}T12:00:00Z`);
+  if (parsed.getUTCMonth() + 1 !== month || parsed.getUTCDate() !== day) return undefined;
+  return { from: iso, to: iso };
 }
 
 /** Words in a calendar ask that describe the time window or availability, not an event's title. */

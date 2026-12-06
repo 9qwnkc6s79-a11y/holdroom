@@ -18,7 +18,7 @@ Other env: `QA_VIEWPORTS=phone,desktop`, `QA_ONLY=id1,id2`, `QA_OUT=dir` (defaul
 
 ## Cases
 
-`qa/persona/cases.example.json` shows the format with fictional asks. Each scenario is a fresh thread
+`persona-hat12-full.json` is not in this repo. Real asks stay in the private file passed as `QA_CASES` (see the command above). `qa/persona/cases.example.json` shows the format, including `schedule-2`, which asks about **Friday December 4** rather than "this Friday" so the calendar check does not slide to a later week. Each scenario is a fresh thread
 (server history is hidden from the test browser, like a new device); turns inside a scenario are
 follow-ups. Turn kinds: `chat`, `lookup`, `draft`, `schedule`, `notfound`. Optional `facts` (regexes a
 correct answer contains), `forbid` (wrong thread, invented status, misattribution), `anchor` (proves a

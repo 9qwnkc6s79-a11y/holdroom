@@ -1083,6 +1083,12 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
 }
 
 const PLACEHOLDER_EMAIL = /@(?:example\.(?:com|org|net)|example\.email|email\.com|test\.com|mailinator\.com|domain\.com|yourdomain\.com|fake\.com)$/i;
+const BOUNCE_EMAIL = /@(?:[\w.-]*amazonses\.com|[\w.-]*amazonses\.net)$/i;
+const BOUNCE_LOCAL = /(?:^|[.@])(?:bounces?|mailer-daemon|no-?reply|donotreply)(?:@|[.+])/i;
+
+function isUnusableAddress(addr: string): boolean {
+  return PLACEHOLDER_EMAIL.test(addr) || BOUNCE_EMAIL.test(addr) || BOUNCE_LOCAL.test(addr);
+}
 
 function askedPerson(query: string): string {
   const match = query.match(/\b(?:reply to|email to|write to|to|with)\s+([A-Za-z]{2,})\b/);
@@ -1100,7 +1106,7 @@ function namedAddresses(state: HarnessState): NamedAddress[] {
   const out: NamedAddress[] = [];
   const push = (name: string, email: string) => {
     const addr = email.trim();
-    if (!addr.includes("@") || PLACEHOLDER_EMAIL.test(addr)) return;
+    if (!addr.includes("@") || isUnusableAddress(addr)) return;
     const prior = out.find((row) => row.email.toLowerCase() === addr.toLowerCase());
     if (prior) {
       if (name.trim() && !prior.name.toLowerCase().includes(name.trim().toLowerCase())) prior.name = `${prior.name} ${name}`.trim();
@@ -1270,43 +1276,31 @@ interface InvoiceFact {
   id?: string;
 }
 
-function closestBefore(text: string, index: number, re: RegExp, max: number): string | undefined {
-  let best: { dist: number; value: string } | undefined;
-  for (const match of text.matchAll(re)) {
-    const at = match.index || 0;
-    if (at > index) continue;
-    const dist = index - at;
-    if (dist > max) continue;
-    const value = match[1] || match[2];
-    if (!value) continue;
-    if (!best || dist < best.dist) best = { dist, value };
-  }
-  return best?.value;
-}
+const NOT_AN_INVOICE_AMOUNT = /\b(subtotal|tax|tip|ytd|year to date|outstanding|previous balance|statement|amount paid|payments)\b/i;
 
-/** One due amount per invoice. Statement totals ($47,168.48, $423,367.56) are not that invoice. */
+/** The invoice block runs from its "Invoice #…" header to the next one. The store may sit above or below the amount. */
 function parseInvoiceFacts(text: string): InvoiceFact[] {
   const facts: InvoiceFact[] = [];
-  const lines = text.split(/\n/);
-  let offset = 0;
-  for (const line of lines) {
-    const skip = /\b(subtotal|tax|tip|ytd|year to date|outstanding|previous balance|statement|amount paid|payments)\b/i.test(line);
-    const due = /\b(due|amount due|balance due|total due|pay)\b/i.test(line);
-    if (!skip && due) {
+  const parts = text.split(/(?=\bInvoice\s*#\s*\d{3,})/i);
+  for (const part of parts) {
+    const id = part.match(/\bInvoice\s*#\s*(\d{3,})/i)?.[1];
+    const store = part.match(STORE_RE)?.[1];
+    let amount: string | undefined;
+    for (const line of part.split(/\n/)) {
+      if (NOT_AN_INVOICE_AMOUNT.test(line)) continue;
+      if (!/\b(due|amount|total|balance|pay)\b/i.test(line)) continue;
       const match = line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})\b/);
-      if (match && match.index !== undefined) {
-        const at = offset + match.index;
-        const amount = match[1].replace(/,/g, "");
-        const id = closestBefore(text, at, /\binvoice\s*#\s*(\d{3,})\b|#\s*(\d{3,})\b/gi, 500);
-        const store = closestBefore(text, at, new RegExp(STORE_RE.source, "gi"), 500);
-        if (!facts.some((fact) => fact.id && fact.id === id) && !facts.some((fact) => fact.amount === amount)) {
-          facts.push({ amount, store, id });
-        }
-      }
+      if (!match) continue;
+      const value = Number(match[1].replace(/,/g, ""));
+      if (!Number.isFinite(value) || value >= 20000) continue;
+      amount = match[1].replace(/,/g, "");
+      break;
     }
-    offset += line.length + 1;
+    if (!amount || !id) continue;
+    if (facts.some((fact) => fact.id === id || fact.amount === amount)) continue;
+    facts.push({ amount, store, id });
   }
-  return facts;
+  return facts.sort((a, b) => Number(b.id) - Number(a.id));
 }
 
 function invoiceFacts(state: HarnessState): InvoiceFact[] {
@@ -1340,26 +1334,26 @@ function invoiceGrounding(state: HarnessState, text: string): string {
   if (!aboutMoney) return cleaned;
   const facts = invoiceFacts(state);
   if (!facts.length) return cleaned;
+  const named = facts.filter((fact) => fact.store);
   const asked = q.match(/\b(\d{3,}(?:\.\d{2})?)\b/)?.[1];
   if (asked && /\bstore\b/.test(q)) {
     const fact = facts.find((row) => row.amount.startsWith(asked) || row.id === asked);
-    if (!fact) return cleaned;
-    const where = fact.store ? storeTitle(fact.store) : "a store I couldn't name from the invoice";
-    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${where}.`;
+    if (!fact?.store) return cleaned;
+    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${storeTitle(fact.store)}.`;
   }
   if (/\b(?:owe|invoices?)\b/.test(q)) {
-    const wrongStore = facts.some((fact) => {
-      if (!fact.store) return false;
+    if (!named.length) return cleaned;
+    const wrongStore = named.some((fact) => {
       const amountAt = cleaned.indexOf(fact.amount);
       if (amountAt < 0) return false;
       const window = cleaned.slice(Math.max(0, amountAt - 80), amountAt + 80).toLowerCase();
-      const own = fact.store.toLowerCase();
-      return STORE_RE.test(window) && !window.includes(own);
+      return STORE_RE.test(window) && !window.includes(fact.store!.toLowerCase());
     });
-    const missing = facts.some((fact) => !cleaned.includes(fact.amount));
-    if (!wrongStore && !missing) return cleaned;
-    return facts
-      .map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${fact.store ? storeTitle(fact.store) : "listed on the invoice"}.`)
+    const missing = named.some((fact) => !cleaned.includes(fact.amount));
+    const unnamed = /listed on the invoice|couldn't name the store|could not name/i.test(cleaned);
+    if (!wrongStore && !missing && !unnamed) return cleaned;
+    return named
+      .map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${storeTitle(fact.store!)}.`)
       .join("\n");
   }
   return cleaned;

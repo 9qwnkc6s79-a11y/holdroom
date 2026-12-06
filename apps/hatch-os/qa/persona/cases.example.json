@@ -11,6 +11,9 @@
     ]},
     { "id": "sample-notfound", "turns": [
       { "ask": "did anyone email about the zeppelin rental", "kind": "notfound", "forbid": ["\\$\\d"] }
+    ]},
+    { "id": "schedule-2", "turns": [
+      { "ask": "am i free Friday December 4 afternoon", "kind": "schedule", "facts": ["Shankle", "1:00", "Heather", "7:00"], "forbid": ["Ev Homeschool", "\\bfree\\b", "9:00 AM"] }
     ]}
   ]
 }

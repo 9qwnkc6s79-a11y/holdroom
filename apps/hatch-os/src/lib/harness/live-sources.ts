@@ -144,6 +144,27 @@ function extractEmailAddr(raw: string): string {
   return bare ? bare[1].trim().toLowerCase() : "";
 }
 
+/** Amazon SES envelope, bounce, and no-reply addresses are not the person to reply to. */
+export function isBounceAddress(addr: string): boolean {
+  return /@(?:[\w.-]*amazonses\.com|[\w.-]*amazonses\.net)$/i.test(addr)
+    || /(?:^|[.@])(?:bounces?|mailer-daemon|no-?reply|donotreply)(?:@|[.+])/i.test(addr);
+}
+
+/** Prefer a human From/Sender address over an SES Reply-To. */
+export function chooseHumanReply(headers: { from?: string; sender?: string; replyTo?: string }[], accountEmail = ""): string {
+  const account = accountEmail.toLowerCase();
+  const found: { addr: string; bounce: boolean; from: boolean }[] = [];
+  for (const row of headers) {
+    for (const [raw, from] of [[row.from, true], [row.sender, true], [row.replyTo, false]] as const) {
+      const addr = extractEmailAddr(raw || "");
+      if (!addr || addr === account || found.some((item) => item.addr === addr)) continue;
+      found.push({ addr, bounce: isBounceAddress(addr), from });
+    }
+  }
+  const usable = found.filter((row) => !row.bounce);
+  return usable.find((row) => row.from)?.addr || usable[0]?.addr || "";
+}
+
 function gmailThreadUrl(threadId: string, accountEmail?: string): string {
   const auth = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";
   return `https://mail.google.com/mail/${auth}#all/${encodeURIComponent(threadId)}`;
@@ -242,8 +263,10 @@ async function gmailRead(
   const blocks = thread.messages.slice(-12).map((message) => {
     const body = gmailBody(message.payload);
     const date = message.internalDate ? formatCentralTimestamp(Number(message.internalDate)) : header(message.payload, "Date");
-    return [
+      return [
       `From: ${header(message.payload, "From")}`,
+      header(message.payload, "Sender") ? `Sender: ${header(message.payload, "Sender")}` : "",
+      header(message.payload, "Reply-To") ? `Reply-To: ${header(message.payload, "Reply-To")}` : "",
       `To: ${header(message.payload, "To")}`,
       `Date: ${date}`,
       body.attachments.length ? `Attachments: ${body.attachments.join(", ")}` : "",
@@ -258,18 +281,19 @@ async function gmailRead(
   const last = thread.messages[thread.messages.length - 1];
   const subject = header(first.payload, "Subject");
   const accountLower = (account.email || "").toLowerCase();
-  let replyToEmail = "";
-  for (let i = thread.messages.length - 1; i >= 0; i--) {
-    const candidate = extractEmailAddr(header(thread.messages[i].payload, "Reply-To") || header(thread.messages[i].payload, "From"));
-    if (candidate && candidate !== accountLower) {
-      replyToEmail = candidate;
-      break;
-    }
-  }
+  // Reply-To on SES mail is often the bounce envelope. Prefer a real From/Sender address.
+  let replyToEmail = chooseHumanReply(
+    thread.messages.map((message) => ({
+      from: header(message.payload, "From"),
+      sender: header(message.payload, "Sender"),
+      replyTo: header(message.payload, "Reply-To"),
+    })),
+    accountLower,
+  );
   if (!replyToEmail) {
     for (let i = thread.messages.length - 1; i >= 0; i--) {
       const candidate = extractEmailAddr(header(thread.messages[i].payload, "To"));
-      if (candidate && candidate !== accountLower) {
+      if (candidate && candidate !== accountLower && !isBounceAddress(candidate)) {
         replyToEmail = candidate;
         break;
       }
