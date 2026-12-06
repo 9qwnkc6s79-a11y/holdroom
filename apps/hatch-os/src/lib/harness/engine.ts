@@ -16,7 +16,7 @@ import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL,
 import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
-import { buildCorpus, verifyAnswer } from "./verify.ts";
+import { buildCorpus, dropUngroundedRelations, verifyAnswer } from "./verify.ts";
 
 export type Lane = "ask" | "agent";
 
@@ -60,6 +60,8 @@ export interface Hit {
   /** Full body when the source already returned it (deep search). */
   body?: string;
   from?: string;
+  /** Human reply address chosen from the thread headers, never the mailbox owner or an SES envelope. */
+  replyTo?: string;
   /** Tappable source URL (Gmail thread, Drive file, Calendar event). */
   url?: string;
 }
@@ -506,12 +508,18 @@ function claimsFree(text: string): boolean {
   return /\b(?:free|no scheduled(?: events)?|nothing scheduled|no events)\b/i.test(text);
 }
 
-function eventSpan(line: string): { start: number; end: number; title: string } {
-  const title = (line.split("—").pop() || line).replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s.+$/i, "").trim();
+function eventSpan(line: string): { start: number; end: number; title: string; timed: boolean } {
+  const title = (line.split("—").pop() || line).replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s.+$/i, "").replace(/\(cancelled, not busy\)/gi, "").trim();
   const m = line.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
-  if (!m) return { start: 0, end: 24 * 60, title };
+  if (!m) return { start: 0, end: 0, title, timed: false };
   const toMin = (h: string, min: string) => Number(h) * 60 + Number(min);
-  return { start: toMin(m[1], m[2]), end: toMin(m[3], m[4]), title };
+  return { start: toMin(m[1], m[2]), end: toMin(m[3], m[4]), title, timed: true };
+}
+
+function bareAddress(line: string): boolean {
+  const text = line.replace(/\(cancelled, not busy\)/gi, "").trim();
+  if (/\d{1,2}:\d{2}/.test(text) || /—/.test(text)) return false;
+  return /\b\d{2,6}\s+[A-Za-z0-9.'-]+\s+(?:rd|road|st|street|ave|avenue|blvd|boulevard|dr|drive|ln|lane|way|pkwy|parkway|hwy|highway)\b/i.test(text);
 }
 
 /** Same appointment from two Google accounts, one of them with "(with …)", is one event. */
@@ -521,20 +529,26 @@ function eventKey(line: string): string {
   return `${ev.title.toLowerCase().replace(/\s+/g, " ")}|${wall}`;
 }
 
-/** Afternoon asks keep events that run past noon. Morning-only events stay out. Same event from two accounts is listed once. */
-function calendarLinesForAsk(lines: string[], query: string): string[] {
+/** Afternoon asks keep events that run past noon. Morning-only events stay out. A cancelled or free event is not busy. Same event from two accounts is listed once. */
+function calendarLinesForAsk(lines: string[], query: string): { busy: string[]; cancelled: string[] } {
   const afternoon = /\bafternoon\b/i.test(query);
   const seen = new Set<string>();
-  const kept: string[] = [];
+  const busy: string[] = [];
+  const cancelled: string[] = [];
   for (const line of lines) {
+    if (bareAddress(line)) continue;
     const ev = eventSpan(line);
+    const allDay = /\(all day\)/i.test(line);
+    if (!ev.timed && !allDay) continue;
     const key = eventKey(line);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (afternoon && ev.end <= 12 * 60 && ev.start < 12 * 60) continue;
-    kept.push(line.replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s[^—\n]+$/i, "").trim());
+    if (afternoon && ev.timed && ev.end <= 12 * 60 && ev.start < 12 * 60) continue;
+    const cleaned = line.replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s[^—\n]+$/i, "").replace(/[ \t]+/g, " ").trim();
+    if (/\(cancelled, not busy\)|\bcancelled by\b/i.test(cleaned)) cancelled.push(cleaned);
+    else busy.push(cleaned);
   }
-  return kept;
+  return { busy, cancelled };
 }
 
 /** Availability asks are answered from the calendar read. Never say "free" when that read is missing. */
@@ -545,23 +559,21 @@ export function calendarHonesty(state: HarnessState, modelText?: string): string
     .flatMap((e) => e.text.split("\n"))
     .map((line) => line.trim())
     .filter((line) => line && !/^No events in that window\.?$/.test(line));
-  const lines = calendarLinesForAsk(raw, state.query);
-  if (lines.length) {
-    const mentioned = (line: string) => {
-      if (!modelText) return false;
-      const title = eventSpan(line).title.toLowerCase();
-      return title.length > 2 && modelText.toLowerCase().includes(title.slice(0, Math.min(24, title.length)));
-    };
-    if (modelText && !claimsFree(modelText) && lines.every(mentioned)) return undefined;
+  const { busy, cancelled } = calendarLinesForAsk(raw, state.query);
+  if (busy.length || cancelled.length) {
     const heading = cal.find((e) => e.title)?.title || "Calendar";
-    return `${heading}:\n\n${lines.map((line) => `- ${line}`).join("\n")}`;
+    const blocks = [
+      busy.length ? busy.map((line) => `- ${line}`).join("\n") : "Nothing else is scheduled then.",
+      cancelled.length ? `Cancelled, not busy:\n${cancelled.map((line) => `- ${line}`).join("\n")}` : "",
+    ].filter(Boolean);
+    return `${heading}:\n\n${blocks.join("\n\n")}`;
   }
   if (raw.length && /\bafternoon\b/i.test(state.query)) {
     return "Nothing on your calendar that afternoon.";
   }
   const calendarFailed = state.sourceErrors?.some((e) => e.source === "calendar");
   const calendarSearched = state.searched.some((s) => s.startsWith("calendar"));
-  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim())) || (raw.length > 0 && lines.length === 0);
+  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim())) || (raw.length > 0 && busy.length === 0 && cancelled.length === 0);
   if (!modelText) {
     if (emptyRead && raw.length > 0) return undefined;
     if (calendarFailed || (calendarSearched && !cal.length)) return "I couldn't read your calendar, so I can't say whether that window is open.";
@@ -717,18 +729,21 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
           .sort((a, b) => b.score - a.score);
         rankedHits.slice(0, 6).forEach(({ hit, score }) => {
           const fromLine = hit.from ? `From: ${hit.from}` : "";
-          const reply = emailInText(hit.from || "");
+          const replyLine = hit.replyTo ? `Reply-To: ${hit.replyTo}` : "";
+          const reply = hit.replyTo || emailInText(hit.from || "");
           const searchMeta = reply ? { replyToEmail: reply } : undefined;
           if (hit.body && hit.body.length > 80) {
-            const text = fromLine && !hit.body.includes(hit.from || "\u0000") ? `${fromLine}\n${hit.body}` : hit.body;
+            let text = hit.body;
+            if (fromLine && !text.includes(hit.from || "\u0000")) text = `${fromLine}\n${text}`;
+            if (replyLine && hit.replyTo && !text.toLowerCase().includes(hit.replyTo.toLowerCase())) text = `${replyLine}\n${text}`;
             addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text, score, meta: searchMeta });
           } else if (hit.ref && state.evidence.some((e) => e.ref === hit.ref && !e.shallow)) {
             // Already read this one in full.
           } else if (hit.ref && stepReads.length < maxReads && step.source !== "calendar") {
             stepReads.push({ op: "read", source: step.source, ref: hit.ref, title: hit.title, score });
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: true, meta: searchMeta });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, replyLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: true, meta: searchMeta });
           } else {
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar", meta: searchMeta });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [fromLine, replyLine, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar", meta: searchMeta });
           }
         });
         allReads.push(...stepReads);
@@ -1102,11 +1117,21 @@ interface NamedAddress {
   email: string;
 }
 
+function selfAddresses(state: HarnessState): Set<string> {
+  const out = new Set<string>();
+  for (const item of state.evidence) {
+    const acct = item.meta?.accountEmail?.trim().toLowerCase();
+    if (acct) out.add(acct);
+  }
+  return out;
+}
+
 function namedAddresses(state: HarnessState): NamedAddress[] {
+  const self = selfAddresses(state);
   const out: NamedAddress[] = [];
   const push = (name: string, email: string) => {
     const addr = email.trim();
-    if (!addr.includes("@") || isUnusableAddress(addr)) return;
+    if (!addr.includes("@") || isUnusableAddress(addr) || self.has(addr.toLowerCase())) return;
     const prior = out.find((row) => row.email.toLowerCase() === addr.toLowerCase());
     if (prior) {
       if (name.trim() && !prior.name.toLowerCase().includes(name.trim().toLowerCase())) prior.name = `${prior.name} ${name}`.trim();
@@ -1274,12 +1299,20 @@ interface InvoiceFact {
   amount: string;
   store?: string;
   id?: string;
+  paid?: boolean;
 }
 
 const NOT_AN_INVOICE_AMOUNT = /\b(subtotal|tax|tip|ytd|year to date|outstanding|previous balance|statement|amount paid|payments)\b/i;
 
 /** The invoice block runs from its "Invoice #…" header to the next one. The store may sit above or below the amount. */
 function parseInvoiceFacts(text: string): InvoiceFact[] {
+  const digest: InvoiceFact[] = [];
+  for (const line of text.split(/\n/)) {
+    const row = line.match(/^Invoice #(\d{3,}) \| \$(\d+\.\d{2}) \| ([^|]*) \| (open|paid)\s*$/i);
+    if (!row) continue;
+    digest.push({ id: row[1], amount: row[2], store: row[3].trim() || undefined, paid: row[4].toLowerCase() === "paid" });
+  }
+  if (digest.length) return digest.sort((a, b) => Number(b.id) - Number(a.id));
   const facts: InvoiceFact[] = [];
   const parts = text.split(/(?=\bInvoice\s*#\s*\d{3,})/i);
   for (const part of parts) {
@@ -1335,32 +1368,45 @@ function invoiceGrounding(state: HarnessState, text: string): string {
   const facts = invoiceFacts(state);
   if (!facts.length) return cleaned;
   const named = facts.filter((fact) => fact.store);
+  const open = named.filter((fact) => !fact.paid);
+  const paid = named.filter((fact) => fact.paid);
   const asked = q.match(/\b(\d{3,}(?:\.\d{2})?)\b/)?.[1];
   if (asked && /\bstore\b/.test(q)) {
     const fact = facts.find((row) => row.amount.startsWith(asked) || row.id === asked);
     if (!fact?.store) return cleaned;
-    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${storeTitle(fact.store)}.`;
+    const status = fact.paid ? " It is marked paid in the statement." : "";
+    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${storeTitle(fact.store)}.${status}`;
   }
   if (/\b(?:owe|invoices?)\b/.test(q)) {
     if (!named.length) return cleaned;
-    const wrongStore = named.some((fact) => {
+    const wrongStore = open.some((fact) => {
       const amountAt = cleaned.indexOf(fact.amount);
       if (amountAt < 0) return false;
       const window = cleaned.slice(Math.max(0, amountAt - 80), amountAt + 80).toLowerCase();
       return STORE_RE.test(window) && !window.includes(fact.store!.toLowerCase());
     });
-    const missing = named.some((fact) => !cleaned.includes(fact.amount));
+    const missing = open.some((fact) => !cleaned.includes(fact.amount)) || paid.some((fact) => !cleaned.includes(fact.amount));
     const unnamed = /listed on the invoice|couldn't name the store|could not name/i.test(cleaned);
-    if (!wrongStore && !missing && !unnamed) return cleaned;
-    return named
-      .map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${storeTitle(fact.store!)}.`)
-      .join("\n");
+    const paidCalledDue = paid.some((fact) => {
+      const at = cleaned.indexOf(fact.amount);
+      if (at < 0) return false;
+      return !/\bpaid\b/i.test(cleaned.slice(Math.max(0, at - 40), at + 80));
+    });
+    if (!wrongStore && !missing && !unnamed && !paidCalledDue) return cleaned;
+    const dueLines = open.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${storeTitle(fact.store!)}.`);
+    const paidLine = paid.length
+      ? `Marked paid in the statement: ${paid.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} ${storeTitle(fact.store!)}`).join("; ")}.`
+      : "";
+    return [...dueLines, paidLine].filter(Boolean).join("\n");
   }
   return cleaned;
 }
 
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
+  if (!draft) {
+    text = dropUngroundedRelations(text, state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n"));
+  }
   if (!draft) {
     const honest = missingOrderAnswer(state);
     if (honest) return honest;

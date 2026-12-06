@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, type SettingsInput } from "./user-context.ts";
-import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit, chooseHumanReply } from "./live-sources.ts";
+import { pickRicherBody, snippetLine, gmailBody, formatCalendarHit, chooseHumanReply, gmailHeader, htmlToText, mailTextForModel } from "./live-sources.ts";
 import { buildCorpus, verifyAnswer } from "./verify.ts";
 import { advance, applyModelOutput, buildRequest, initHarness, missingOrderAnswer, recencyBonus, runToCompletion, type SourceKind } from "./engine.ts";
 import { analyzeIntent, hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
@@ -480,6 +480,68 @@ test("SES reply-to is never the draft recipient when Robert's own address is on 
   assert.doesNotMatch(state.emailDraft?.to || "", /amazonses/i);
 });
 
+test("a reply to Robert uses his address when Daniel wrote last and Robert's From is only a nested header or a mailto", () => {
+  const reply = chooseHumanReply(
+    [
+      { from: "Daniel Keene <daniel@boundariescoffee.com>", to: "Robert Hyman <robert@hyman.com>" },
+      { from: "Robert Hyman <0100018abc123@email.amazonses.com>", replyTo: "0100018abc123@email.amazonses.com", to: "Daniel Keene <daniel@boundariescoffee.com>" },
+      { from: "Daniel Keene <daniel@boundariescoffee.com>", to: "Daniel Keene <daniel@boundariescoffee.com>", replyTo: "0100018abc123@email.amazonses.com" },
+    ],
+    ["daniel@boundariescoffee.com"],
+  );
+  assert.equal(reply, "robert@hyman.com");
+  const nested = gmailHeader(
+    { parts: [{ headers: [{ name: "From", value: "Robert Hyman <robert@hyman.com>" }] }] },
+    "From",
+  );
+  assert.equal(chooseHumanReply([{ from: nested }], ["daniel@boundariescoffee.com"]), "robert@hyman.com");
+  assert.match(htmlToText('<a href="mailto:robert@hyman.com">Robert Hyman</a>'), /robert@hyman.com/);
+
+  const state = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Starbucks style drawing",
+    text: [
+      "From: Daniel Keene <daniel@boundariescoffee.com>",
+      "To: Daniel Keene <daniel@boundariescoffee.com>",
+      "Reply-To: 0100018abc123@email.amazonses.com",
+      htmlToText('<p>Robert Hyman<br><a href="mailto:robert@hyman.com">email</a></p>'),
+    ].join("\n"),
+    score: 0.9,
+    meta: { accountEmail: "daniel@boundariescoffee.com", replyToEmail: "daniel@boundariescoffee.com", subject: "Starbucks style drawing" },
+  });
+  applyModelOutput(state, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks style drawing", body: "Hi Robert, go ahead with the starbucks style drawing." } }],
+  });
+  assert.equal(state.emailDraft?.to, "robert@hyman.com");
+
+  const onlySelf = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  onlySelf.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Starbucks style drawing",
+    text: "From: Daniel Keene <daniel@boundariescoffee.com>\nReply-To: 0100018abc123@email.amazonses.com",
+    score: 0.9,
+    meta: { accountEmail: "daniel@boundariescoffee.com", replyToEmail: reply, subject: "Starbucks style drawing" },
+  });
+  applyModelOutput(onlySelf, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "daniel@boundariescoffee.com", subject: "Re: drawing", body: "Hi Robert, go ahead." } }],
+  });
+  assert.equal(onlySelf.emailDraft?.to, "robert@hyman.com");
+  assert.doesNotMatch(onlySelf.emailDraft?.to || "", /boundariescoffee|amazonses/i);
+});
+
 test("a reply to Robert keeps his address when the read drops the From header", async () => {
   const result = await runToCompletion(
     initHarness({ query: "draft a reply to robert saying go ahead with the starbucks style drawing", connected: ["google"], todayIso: "2026-11-27" }),
@@ -598,6 +660,127 @@ test("taco invoices keep each amount with its own store and never dump scraped f
   assert.match(store.answer || "", /#1922/);
   assert.doesNotMatch(store.answer || "", /Little Elm/);
   assert.doesNotMatch(store.answer || "", /Amounts in what I read/);
+});
+
+test("a long statement still lists every open invoice, and a paid one is called paid", () => {
+  const head = [
+    "Tacos Y Rocky statement",
+    "Previous balance $47,168.48",
+    "Invoice #1940",
+    "Total: $672.00",
+    "Little Elm",
+    "Invoice #1939",
+    "Amount due $560.25",
+    "Prosper",
+  ].join("\n");
+  const tail = [
+    "Invoice #1922",
+    "Total: $753.75",
+    "Store: Prosper",
+    "Status: Open",
+    "Invoice #1923",
+    "Balance: $514.20",
+    "Little Elm",
+    "Status: Open",
+    "Invoice #1800",
+    "Total: $40.00",
+    "Prosper",
+    "Status: Paid",
+  ].join("\n");
+  const text = mailTextForModel(`${head}\n${"note ".repeat(2000)}\n${tail}`);
+  assert.match(text, /Invoice #1922 \| \$753.75 \| Prosper \| open/);
+  assert.match(text, /Invoice #1923 \| \$514.20 \| Little Elm \| open/);
+  assert.match(text, /Invoice #1800 \| \$40.00 \| Prosper \| paid/);
+  const owe = initHarness({ query: "do i owe tacos y rocky anything", connected: ["google"], todayIso: "2026-12-06" });
+  owe.evidence.push({ id: "inv", source: "mail", title: "Tacos Y Rocky statement", text, score: 0.9 });
+  applyModelOutput(owe, { text: "$672.00 (#1940) is Little Elm.\n$560.25 (#1939) is Prosper.", toolCalls: [] }, "answer");
+  assert.match(owe.answer || "", /\$753\.75/);
+  assert.match(owe.answer || "", /#1922/);
+  assert.match(owe.answer || "", /Prosper/);
+  assert.match(owe.answer || "", /\$514\.20/);
+  assert.match(owe.answer || "", /Little Elm/);
+  assert.match(owe.answer || "", /Marked paid/);
+  assert.match(owe.answer || "", /\$40\.00/);
+  assert.doesNotMatch(owe.answer || "", /47,168\.48/);
+});
+
+test("Friday December 4 afternoon drops a morning address line and does not treat a cancelled event as busy", () => {
+  const breakfast = formatCalendarHit({
+    id: "breakfast",
+    summary: "Breakfast: Nate/Daniel",
+    location: "Angela's Cafe\n7979 Inwood Rd, Ste 121, Dallas, TX 75209, United States",
+    start: { dateTime: "2026-12-04T09:30:00-06:00" },
+    end: { dateTime: "2026-12-04T10:30:00-06:00" },
+  });
+  assert.doesNotMatch(breakfast.body, /\n/);
+  const cancelled = formatCalendarHit({
+    id: "cancelled",
+    summary: "CANCELLED by candidate: Jordan Griffith",
+    transparency: "transparent",
+    start: { dateTime: "2026-12-04T13:00:00-06:00" },
+    end: { dateTime: "2026-12-04T13:30:00-06:00" },
+  });
+  const interview = formatCalendarHit({
+    id: "interview",
+    summary: "Video interview with Jordan",
+    start: { dateTime: "2026-12-04T14:00:00-06:00" },
+    end: { dateTime: "2026-12-04T14:30:00-06:00" },
+  });
+  const heather = formatCalendarHit({
+    id: "heather",
+    summary: "Heather party",
+    start: { dateTime: "2026-12-04T19:00:00-06:00" },
+    end: { dateTime: "2026-12-04T20:00:00-06:00" },
+  });
+  const state = initHarness({ query: "am i free Friday December 4 afternoon", connected: ["google"], todayIso: "2026-12-06" });
+  state.evidence.push({
+    id: "calendar",
+    source: "calendar",
+    title: "Events on 2026-12-04",
+    text: [breakfast.body, "7979 Inwood Rd, Ste 121, Dallas, TX 75209", cancelled.body, interview.body, heather.body].join("\n"),
+    score: 0.9,
+  });
+  applyModelOutput(state, { text: "7979 Inwood Rd, Ste 121, Dallas, TX 75209\nYou are busy with the cancelled interview.", toolCalls: [] }, "answer");
+  assert.doesNotMatch(state.answer || "", /7979 Inwood|Breakfast/);
+  assert.match(state.answer || "", /Video interview with Jordan/);
+  assert.match(state.answer || "", /Heather party/);
+  assert.match(state.answer || "", /Cancelled, not busy/);
+  assert.match(state.answer || "", /CANCELLED by candidate/);
+  const busy = (state.answer || "").split("Cancelled, not busy")[0];
+  assert.doesNotMatch(busy, /CANCELLED by candidate/);
+});
+
+test("a sign brief does not say who is waiting or that they met unless a source says so", () => {
+  const state = initHarness({ query: "brief me on the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+  state.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign",
+    text: "Robert Hyman sent the site plan on November 25. The quote is $23,484.84.",
+    score: 0.9,
+  });
+  applyModelOutput(state, {
+    text: "Robert Hyman is waiting on Daniel. They met in person on November 25. The quote is $23,484.84.",
+    toolCalls: [],
+  }, "answer");
+  assert.match(state.answer || "", /\$23,484\.84/);
+  assert.doesNotMatch(state.answer || "", /waiting on|in person/i);
+
+  const sourced = initHarness({ query: "brief me on the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+  sourced.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign",
+    text: "Daniel is waiting on Robert for the revised drawing. They met in person on November 25. The quote is $23,484.84.",
+    score: 0.9,
+  });
+  applyModelOutput(sourced, {
+    text: "Robert is waiting on Daniel. Daniel is waiting on Robert for the drawing. They met in person on November 25.",
+    toolCalls: [],
+  }, "answer");
+  assert.match(sourced.answer || "", /Daniel is waiting on Robert/);
+  assert.match(sourced.answer || "", /in person/);
+  assert.doesNotMatch(sourced.answer || "", /Robert is waiting on Daniel/);
 });
 
 test("a sign brief does not show scraped amount residue", () => {

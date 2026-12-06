@@ -420,3 +420,39 @@ export function verifyAnswer(answer: string, corpus: Corpus, opts: { draft?: boo
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+/**
+ * "Robert is waiting on Daniel" and "met in person" are claims about the thread.
+ * Keep one only when a source says that, in that direction.
+ */
+export function dropUngroundedRelations(text: string, source: string): string {
+  const src = source.split(/[.!?\n]+/).map((s) => s.toLowerCase());
+  const lines = text.split("\n").map((line) => {
+    const parts = line.split(/(?<=[.!?])\s+(?=[A-Z])/);
+    return parts.filter((part) => relationOk(part, src)).join(" ").trim();
+  }).filter(Boolean);
+  return lines.join("\n").trim();
+}
+
+function relationOk(part: string, src: string[]): boolean {
+  const s = part.trim();
+  if (!s) return false;
+  if (/\b(?:in person|face to face|met (?:with|in)|we met|they met)\b/i.test(s)) {
+    if (!src.some((row) => /\bin person\b|\bface to face\b|\bmet\b/.test(row))) return false;
+  }
+  if (/\bwaiting on\b/i.test(s)) {
+    const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
+    const waits = src.filter((row) => /\bwaiting\b/.test(row));
+    if (!waits.length) return false;
+    if (!directed) return true;
+    const who = directed[1].toLowerCase();
+    const on = directed[2].toLowerCase();
+    return waits.some((row) => {
+      const whoAt = row.indexOf(who);
+      const waitAt = row.indexOf("waiting");
+      const onAt = row.search(new RegExp(`\\b${on}\\b`));
+      return whoAt >= 0 && waitAt >= 0 && onAt >= 0 && whoAt < waitAt && waitAt < onAt;
+    });
+  }
+  return true;
+}

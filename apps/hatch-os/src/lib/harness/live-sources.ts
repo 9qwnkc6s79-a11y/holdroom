@@ -39,6 +39,7 @@ export function htmlToText(html: string): string {
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li|tr|h\d)>/gi, "\n")
+    .replace(/<a\b[^>]*href\s*=\s*["']mailto:([^"'>\s?]+)[^>]*>/gi, " $1 ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -85,8 +86,15 @@ export function snippetLine(snippet: string | undefined, body: string): string {
   return `Preview: ${snip}`;
 }
 
-function header(part: GmailPart | undefined, name: string) {
-  return part?.headers?.find((h) => (h.name || "").toLowerCase() === name.toLowerCase())?.value || "";
+/** Gmail puts headers on payload.headers. Some messages only have them on a nested MIME part. */
+export function gmailHeader(part: GmailPart | undefined, name: string): string {
+  const direct = part?.headers?.find((h) => (h.name || "").toLowerCase() === name.toLowerCase())?.value || "";
+  if (direct) return direct;
+  for (const child of part?.parts || []) {
+    const nested = gmailHeader(child, name);
+    if (nested) return nested;
+  }
+  return "";
 }
 
 type JsonResult<T> =
@@ -150,19 +158,83 @@ export function isBounceAddress(addr: string): boolean {
     || /(?:^|[.@])(?:bounces?|mailer-daemon|no-?reply|donotreply)(?:@|[.+])/i.test(addr);
 }
 
-/** Prefer a human From/Sender address over an SES Reply-To. */
-export function chooseHumanReply(headers: { from?: string; sender?: string; replyTo?: string }[], accountEmail = ""): string {
-  const account = accountEmail.toLowerCase();
-  const found: { addr: string; bounce: boolean; from: boolean }[] = [];
-  for (const row of headers) {
-    for (const [raw, from] of [[row.from, true], [row.sender, true], [row.replyTo, false]] as const) {
-      const addr = extractEmailAddr(raw || "");
-      if (!addr || addr === account || found.some((item) => item.addr === addr)) continue;
-      found.push({ addr, bounce: isBounceAddress(addr), from });
+/**
+ * Who a reply goes to. Skip the mailbox's own addresses and SES/bounce envelopes.
+ * The latest message is often from the mailbox owner; the person to write is the
+ * external From, or the To on a message the owner sent.
+ */
+export function chooseHumanReply(
+  headers: { from?: string; sender?: string; replyTo?: string; to?: string }[],
+  selfAddresses: string | string[] = "",
+): string {
+  const self = new Set(
+    (Array.isArray(selfAddresses) ? selfAddresses : [selfAddresses])
+      .map((addr) => extractEmailAddr(addr) || addr.toLowerCase())
+      .filter(Boolean),
+  );
+  const human = (raw?: string) => {
+    const addr = extractEmailAddr(raw || "");
+    if (!addr || self.has(addr) || isBounceAddress(addr)) return "";
+    return addr;
+  };
+  for (let i = headers.length - 1; i >= 0; i--) {
+    const row = headers[i];
+    const fromAddr = extractEmailAddr(row.from || "");
+    if (fromAddr && self.has(fromAddr)) {
+      const to = human(row.to);
+      if (to) return to;
+      continue;
     }
+    const external = human(row.from) || human(row.sender);
+    if (external) return external;
+    const reply = human(row.replyTo);
+    if (reply) return reply;
   }
-  const usable = found.filter((row) => !row.bounce);
-  return usable.find((row) => row.from)?.addr || usable[0]?.addr || "";
+  return "";
+}
+
+const STORE_NEAR = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|South Store)\b/i;
+
+/** Every invoice row in a statement, including ones past the text we keep for the model. */
+export function invoiceDigest(text: string): string {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(/\b(?:invoice\s*)?#\s*(\d{3,})\b/gi)) {
+    const id = match[1];
+    if (seen.has(id)) continue;
+    const at = match.index || 0;
+    const lineStart = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
+    const lineEnd = text.indexOf("\n", at);
+    const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+    const rawWindow = text.slice(at, Math.min(text.length, at + 320));
+    const afterId = rawWindow.slice(match[0].length);
+    const nextId = afterId.search(/\b(?:invoice\s*)?#\s*\d{3,}\b/i);
+    const window = nextId >= 0 ? rawWindow.slice(0, match[0].length + nextId) : rawWindow;
+    const backRaw = text.slice(Math.max(0, at - 80), at);
+    const back = /\b(?:invoice\s*)?#\s*\d{3,}\b/i.test(backRaw) ? "" : backRaw;
+    const amount = (line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/) || window.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/))?.[1]?.replace(/,/g, "");
+    const value = Number(amount);
+    if (!amount || !Number.isFinite(value) || value <= 0 || value >= 20000) continue;
+    const forward = `${line}\n${window}`;
+    const store = (forward.match(STORE_NEAR) || back.match(STORE_NEAR))?.[1] || "";
+    const paid = /\bpaid\b/i.test(forward) && !/\b(?:unpaid|open|due|past due)\b/i.test(forward);
+    seen.add(id);
+    const storeName = store.replace(/\b\w/g, (letter) => letter.toUpperCase());
+    lines.push(`Invoice #${id} | $${amount} | ${storeName} | ${paid ? "paid" : "open"}`);
+  }
+  return lines.length ? `Invoices in this message:\n${lines.join("\n")}` : "";
+}
+
+/** Keep the start of a long message, and a compact invoice list so later rows are not cut off. */
+export function mailTextForModel(full: string): string {
+  const digest = invoiceDigest(full);
+  const head = full.slice(0, 6000);
+  if (!digest) return head;
+  const covered = digest.split("\n").slice(1).every((line) => {
+    const id = line.match(/#(\d{3,})/)?.[1];
+    return !id || head.includes(`#${id}`) || head.includes(`# ${id}`);
+  });
+  return covered ? head : `${head}\n\n${digest}`;
 }
 
 function gmailThreadUrl(threadId: string, accountEmail?: string): string {
@@ -198,7 +270,7 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
       const metas = await Promise.all(
         threads.map((thread) =>
           getJsonResult<{ id: string; messages?: { snippet?: string; internalDate?: string; payload?: GmailPart }[] }>(
-            `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(thread.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
+            `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(thread.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Reply-To&metadataHeaders=Sender&metadataHeaders=Date`,
             account.accessToken,
           ),
         ),
@@ -210,11 +282,21 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
         const first = meta.messages![0];
         const last = meta.messages![meta.messages!.length - 1];
         const threadId = threads[i].id;
+        const replyTo = chooseHumanReply(
+          meta.messages!.map((message) => ({
+            from: gmailHeader(message.payload, "From"),
+            sender: gmailHeader(message.payload, "Sender"),
+            replyTo: gmailHeader(message.payload, "Reply-To"),
+            to: gmailHeader(message.payload, "To"),
+          })),
+          account.email,
+        );
         hits.push({
-          title: header(first.payload, "Subject") || "(no subject)",
+          title: gmailHeader(first.payload, "Subject") || "(no subject)",
           ref: `g${index}:${threadId}`,
           date: last.internalDate ? new Date(Number(last.internalDate)).toISOString().slice(0, 10) : undefined,
-          from: header(last.payload, "From"),
+          from: gmailHeader(last.payload, "From"),
+          replyTo: replyTo || undefined,
           snippet: `${meta.messages!.length} message(s). Latest: ${last.snippet || ""}`.slice(0, 240),
           url: gmailThreadUrl(threadId, account.email),
         });
@@ -262,45 +344,46 @@ async function gmailRead(
   if (!thread?.messages?.length) return { ok: false, text: "" };
   const blocks = thread.messages.slice(-12).map((message) => {
     const body = gmailBody(message.payload);
-    const date = message.internalDate ? formatCentralTimestamp(Number(message.internalDate)) : header(message.payload, "Date");
+    const date = message.internalDate ? formatCentralTimestamp(Number(message.internalDate)) : gmailHeader(message.payload, "Date");
       return [
-      `From: ${header(message.payload, "From")}`,
-      header(message.payload, "Sender") ? `Sender: ${header(message.payload, "Sender")}` : "",
-      header(message.payload, "Reply-To") ? `Reply-To: ${header(message.payload, "Reply-To")}` : "",
-      `To: ${header(message.payload, "To")}`,
+      `From: ${gmailHeader(message.payload, "From")}`,
+      gmailHeader(message.payload, "Sender") ? `Sender: ${gmailHeader(message.payload, "Sender")}` : "",
+      gmailHeader(message.payload, "Reply-To") ? `Reply-To: ${gmailHeader(message.payload, "Reply-To")}` : "",
+      `To: ${gmailHeader(message.payload, "To")}`,
       `Date: ${date}`,
       body.attachments.length ? `Attachments: ${body.attachments.join(", ")}` : "",
       snippetLine(message.snippet, body.text),
       "",
-      body.text.slice(0, 6000),
+      mailTextForModel(body.text),
     ]
       .filter((line, i) => line || i === 5)
       .join("\n");
   });
   const first = thread.messages[0];
   const last = thread.messages[thread.messages.length - 1];
-  const subject = header(first.payload, "Subject");
+  const subject = gmailHeader(first.payload, "Subject");
   const accountLower = (account.email || "").toLowerCase();
   // Reply-To on SES mail is often the bounce envelope. Prefer a real From/Sender address.
   let replyToEmail = chooseHumanReply(
     thread.messages.map((message) => ({
-      from: header(message.payload, "From"),
-      sender: header(message.payload, "Sender"),
-      replyTo: header(message.payload, "Reply-To"),
+      from: gmailHeader(message.payload, "From"),
+      sender: gmailHeader(message.payload, "Sender"),
+      replyTo: gmailHeader(message.payload, "Reply-To"),
+      to: gmailHeader(message.payload, "To"),
     })),
     accountLower,
   );
   if (!replyToEmail) {
     for (let i = thread.messages.length - 1; i >= 0; i--) {
-      const candidate = extractEmailAddr(header(thread.messages[i].payload, "To"));
+      const candidate = extractEmailAddr(gmailHeader(thread.messages[i].payload, "To"));
       if (candidate && candidate !== accountLower && !isBounceAddress(candidate)) {
         replyToEmail = candidate;
         break;
       }
     }
   }
-  const inReplyTo = header(last.payload, "Message-ID") || header(last.payload, "Message-Id");
-  const references = [header(last.payload, "References"), inReplyTo].filter(Boolean).join(" ").trim();
+  const inReplyTo = gmailHeader(last.payload, "Message-ID") || gmailHeader(last.payload, "Message-Id");
+  const references = [gmailHeader(last.payload, "References"), inReplyTo].filter(Boolean).join(" ").trim();
   const url = gmailThreadUrl(match[2], account.email);
   return {
     ok: true,
@@ -431,6 +514,9 @@ type CalendarEventItem = {
   end?: { dateTime?: string; date?: string };
   attendees?: { email?: string; displayName?: string }[];
   location?: string;
+  /** "transparent" means show as free. "cancelled" is off the calendar. */
+  transparency?: string;
+  status?: string;
 };
 
 /** "13:00" from an ISO stamp, plus "1:00 PM" so the claim check matches either way the model writes it. */
@@ -447,14 +533,18 @@ export function formatCalendarHit(item: CalendarEventItem): Hit {
   const who = (item.attendees || []).map((a) => a.displayName || a.email).filter(Boolean).slice(0, 4).join(", ");
   const s = clock(start);
   const e = clock(end);
+  const summary = (item.summary || "Untitled").replace(/\s+/g, " ").trim();
+  const location = (item.location || "").replace(/\s+/g, " ").trim();
+  const cancelled = item.status === "cancelled" || item.transparency === "transparent" || /^cancelled\b/i.test(summary);
   // Include the end time: answers like "1:00–1:30 PM" were stripped as invented because only the start was in evidence.
   const when = s ? `${start.slice(0, 10)} ${s.h24}${e ? `–${e.h24}` : ""} (${s.h12}${e ? `–${e.h12}` : ""})` : `${start.slice(0, 10)} (all day)`;
+  const tag = cancelled ? " (cancelled, not busy)" : "";
   return {
-    title: item.summary || "Untitled",
+    title: summary,
     ref: item.id,
     date: start,
     url: item.htmlLink,
-    body: `${when} — ${item.summary || "Untitled"}${item.location ? ` @ ${item.location}` : ""}${who ? ` (with ${who})` : ""}`,
+    body: `${when}${tag} — ${summary}${location ? ` @ ${location}` : ""}${who ? ` (with ${who})` : ""}`,
   };
 }
 
