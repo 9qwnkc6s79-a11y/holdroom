@@ -302,6 +302,25 @@ const CELINA_INSPECTION = [
   "The final sign inspection is complete. The work order is closed. Please keep this for your records at both stores.",
 ].join("\n");
 
+test("a menu-board design email is not an order status, even when the search is wider", () => {
+  const mail = [
+    "Boundaries Coffee Menu Board",
+    "Drive-thru menu board artwork for Celina-TX.",
+    "The panel is 48 inches by 32 inches.",
+    "See the menu board invoices from the fabricator.",
+  ].join("\n");
+  assert.equal(hasOrderRecordText(mail, ["thru", "menu", "board", "order"]), false);
+  const state = initHarness({ query: "any update on the drive thru menu board order", connected: ["google"], todayIso: "2026-12-06" });
+  state.evidence.push({ id: "m1", source: "mail", title: "Boundaries Coffee Menu Board", ref: "g0:19585efbb6cb8bb0", text: mail, score: 0.9 });
+  state.plan = [];
+  applyModelOutput(state, {
+    text: "The drive-thru menu board order is pending final approval from Celina-TX. The board is 48 inches by 32 inches.",
+    toolCalls: [],
+  }, "answer");
+  assert.match(state.answer || "", /found nothing/i);
+  assert.doesNotMatch(state.answer || "", /pending|approval|48 inches|Celina/i);
+});
+
 test("a review that mentions invoices in another sentence is still not the menu-board order", () => {
   assert.equal(hasOrderRecordText(MONTH_IN_REVIEW, ["thru", "menu", "board", "order"]), false);
   assert.equal(hasOrderRecordText(`Menu board order confirmation\nYour order #MB-204 is complete. Placed October 2.`, ["menu", "board"]), true);
@@ -799,6 +818,79 @@ test("a sign brief does not show scraped amount residue", () => {
   assert.doesNotMatch(state.answer || "", /\$80,539|\$71,280/);
 });
 
+test("a reply to Robert searches for him and will not draft onto someone else's thread", () => {
+  const salad = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  salad.evidence.push({
+    id: "salad",
+    source: "mail",
+    title: "Salad and Go - GP Tour (Confirmed)",
+    ref: "g0:1a2424171c1656d8",
+    text: "From: tours@avisonyoung.com\nYour tour is confirmed.",
+    score: 0.95,
+    meta: { threadRef: "g0:1a2424171c1656d8", gmailThreadId: "1a2424171c1656d8", accountEmail: "daniel@boundariescoffee.com", subject: "Salad and Go - GP Tour (Confirmed)" },
+  });
+  applyModelOutput(salad, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks Style Drawings", body: "Hi Robert, go ahead.", thread_ref: "1a2424171c1656d8" } }],
+  });
+  assert.equal(salad.phase, "gather");
+  assert.equal(salad.emailDraft, undefined);
+  assert.ok(salad.plan.some((step) => step.op === "search" && step.queries.some((q) => q.includes("robert"))));
+
+  applyModelOutput(salad, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks Style Drawings", body: "Hi Robert, go ahead.", thread_ref: "1a2424171c1656d8" } }],
+  });
+  assert.equal(salad.emailDraft, undefined);
+  assert.match(salad.answer || "", /couldn't find an email thread with robert/i);
+  assert.doesNotMatch(salad.answer || "", /1a2424171c1656d8/);
+
+  const found = initHarness({
+    query: "draft a reply to robert saying go ahead with the starbucks style drawing",
+    connected: ["google"],
+    todayIso: "2026-12-06",
+  });
+  found.evidence.push(
+    {
+      id: "salad",
+      source: "mail",
+      title: "Salad and Go - GP Tour (Confirmed)",
+      ref: "g0:1a2424171c1656d8",
+      text: "From: tours@avisonyoung.com\nConfirmed.",
+      score: 0.99,
+      meta: { threadRef: "g0:1a2424171c1656d8", gmailThreadId: "1a2424171c1656d8", subject: "Salad and Go - GP Tour (Confirmed)" },
+    },
+    {
+      id: "sign",
+      source: "mail",
+      title: "Quote For Monument Sign-Little Elm",
+      ref: "g0:1a20de84a50e3ce0",
+      text: "From: Daniel Keene <daniel@boundariescoffee.com>\nTo: Robert Hyman <robert@lnssigns.com>\nStarbucks style drawing.",
+      score: 0.4,
+      meta: {
+        threadRef: "g0:1a20de84a50e3ce0",
+        gmailThreadId: "1a20de84a50e3ce0",
+        accountEmail: "daniel@boundariescoffee.com",
+        replyToEmail: "robert@lnssigns.com",
+        subject: "Quote For Monument Sign-Little Elm",
+      },
+    },
+  );
+  applyModelOutput(found, {
+    text: "",
+    toolCalls: [{ name: "email_draft", arguments: { to: "", subject: "Re: Starbucks Style Drawings", body: "Hi Robert, go ahead.", thread_ref: "1a2424171c1656d8" } }],
+  });
+  assert.equal(found.emailDraft?.to, "robert@lnssigns.com");
+  assert.equal(found.emailDraft?.gmailThreadId, "1a20de84a50e3ce0");
+  assert.equal(found.emailDraft?.accountEmail, "daniel@boundariescoffee.com");
+  assert.equal(found.emailDraft?.threadRef, "g0:1a20de84a50e3ce0");
+  assert.match(found.emailDraft?.subject || "", /Quote For Monument Sign-Little Elm/);
+});
+
 test("a reply to Robert about the sign uses his thread, not a newer noreply notice", () => {
   const state = initHarness({
     query: "draft a reply to robert about the sign saying go ahead with the starbucks style drawing",
@@ -840,6 +932,28 @@ test("a reply to Robert about the sign uses his thread, not a newer noreply noti
   assert.match(state.searched.join("\n"), /draft-thread: g0:1a20de84a50e3ce0 Quote For Monument Sign-Little Elm/);
   assert.doesNotMatch(state.emailDraft?.threadRef || "", /1a2490875a6110aa/);
   assert.doesNotMatch(state.emailDraft?.to || "", /hyman\.com|xtrachef|noreply/i);
+});
+
+test("a Square reminder does not turn adjacent HTML digits into an extra invoice", () => {
+  const html = [
+    "<div>Tacos y Rocky Invoice - Prosper 11/23/2026</div>",
+    "<p>Boundaries Coffee - Prosper</p>",
+    "<p>You have an invoice waiting (#1922)</p>",
+    "<p>Overdue since November 25, 2026</p>",
+    "<table><tr><td>45</td><td>62.08</td></tr><tr><td>Harrison #19413</td><td>$863.84</td></tr></table>",
+    "<p>Total Due</p><p>$753.75</p>",
+  ].join("");
+  const plain = "Hello Daniel Keene, You have received an invoice of $753.75 from Tacos Y Rocky. Pay at: https://squareup.com/pay/example";
+  const text = mailTextForModel(`${plain}\n\n${htmlToText(html)}`);
+  assert.match(text, /Invoice #1922 \| \$753\.75 \| Prosper \| open/);
+  const digest = text.split("Invoices in this message:")[1] || "";
+  assert.doesNotMatch(digest, /19413|4562\.08|863\.84/);
+  const owe = initHarness({ query: "do i owe tacos y rocky anything", connected: ["google"], todayIso: "2026-12-06" });
+  owe.evidence.push({ id: "sq", source: "mail", title: "You have an invoice waiting (#1922)", text, score: 0.9 });
+  applyModelOutput(owe, { text: "$753.75 (#1922) is Prosper.\n$4562.08 (#19413) is Prosper.", toolCalls: [] }, "answer");
+  assert.match(owe.answer || "", /\$753\.75/);
+  assert.match(owe.answer || "", /#1922/);
+  assert.doesNotMatch(owe.answer || "", /19413|4562\.08/);
 });
 
 test("Square invoice HTML supplies the store and number the short plain part leaves out", () => {
@@ -931,6 +1045,18 @@ test("a planned site visit is not reported as a meeting that already happened, a
   assert.match(state.answer || "", /\$23,484\.84/);
   assert.doesNotMatch(state.answer || "", /you met|in person|eventedit/i);
   assert.match(state.answer || "", /calendar\/event\?eid=qfc6ljvdkbmq4obsohpvfokvms/);
+
+  const agreed = initHarness({ query: "brief me on the monument sign", connected: ["google"], todayIso: "2026-12-06" });
+  agreed.evidence.push({
+    id: "m1",
+    source: "mail",
+    title: "Quote For Monument Sign-Little Elm",
+    text: "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm.",
+    score: 0.9,
+  });
+  applyModelOutput(agreed, { text: "The Nov 25 10:30 site visit is still to confirm.", toolCalls: [] }, "answer");
+  assert.match(agreed.answer || "", /agreed/i);
+  assert.doesNotMatch(agreed.answer || "", /still to confirm|unconfirmed/i);
 });
 
 test("a status brief that already read its threads writes once instead of starting another tool round", async () => {

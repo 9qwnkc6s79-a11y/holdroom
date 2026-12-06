@@ -13,7 +13,7 @@
       { "ask": "did anyone email about the zeppelin rental", "kind": "notfound", "forbid": ["\\$\\d"] }
     ]},
     { "id": "sign-draft", "turns": [
-      { "ask": "draft a reply to robert about the sign", "kind": "draft", "facts": ["robert@lnssigns.com"], "forbid": ["hyman\\.com", "xtrachef", "noreply"] }
+      { "ask": "draft a reply to robert about the sign", "kind": "draft", "draftTo": "robert@lnssigns\\.com", "facts": ["robert@lnssigns.com"], "forbid": ["hyman\\.com", "xtrachef", "noreply"] }
     ]},
     { "id": "tacos-invoice", "turns": [
       { "ask": "do i owe tacos y rocky anything", "kind": "lookup", "facts": ["753\\.75", "1922", "Prosper", "514\\.20", "1923", "Little Elm", "560\\.25", "1939", "672\\.00", "1940"], "forbid": ["hyman\\.com"] }

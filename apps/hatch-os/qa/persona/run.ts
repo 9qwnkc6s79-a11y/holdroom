@@ -140,7 +140,7 @@ async function layoutChecks(page: Page) {
 function grade(turn: PersonaTurn, done: DoneJson | null, seconds: number, cold: boolean, dom: Awaited<ReturnType<typeof layoutChecks>>, draftShown: boolean) {
   const notes: string[] = [];
   const text = done?.text || "";
-  const draftText = done?.emailDraft ? `${done.emailDraft.subject || ""}\n${done.emailDraft.body || ""}` : "";
+  const draftText = done?.emailDraft ? `${done.emailDraft.to || ""}\n${done.emailDraft.subject || ""}\n${done.emailDraft.body || ""}` : "";
   const all = `${text}\n${draftText}`;
   const searched = (done?.activity || []).some((e) => e.kind === "searching" || e.kind === "reading");
   const checks: Record<string, boolean> = {};
@@ -166,6 +166,10 @@ function grade(turn: PersonaTurn, done: DoneJson | null, seconds: number, cold: 
   if (turn.kind === "draft") {
     checks.draftCard = draftShown && Boolean(done?.emailDraft?.body);
     if (!checks.draftCard) notes.push("no email draft card");
+    if (turn.draftTo) {
+      checks.draftTo = rx(turn.draftTo).test(done?.emailDraft?.to || "");
+      if (!checks.draftTo) notes.push(`draft To is "${done?.emailDraft?.to || ""}", wanted /${turn.draftTo}/`);
+    }
   }
   const v = done?.verification;
   checks.grounded = !FLAG.test(all) && !(v && v.flagged > 0);
@@ -189,8 +193,8 @@ function regrade(file: string) {
   for (const r of data.results) {
     const turn = cases.scenarios.find((sc) => sc.id === r.scenario)?.turns[r.turn - 1];
     if (!turn || r.kind === "setup") continue;
-    const all = `${r.text}\n${r.draft ? `${r.draft.subject || ""}\n${r.draft.body || ""}` : ""}`;
-    const keep = r.notes.filter((n) => !/^(missing:|said:|lost the thread|did not say it found nothing)/.test(n));
+    const all = `${r.text}\n${r.draft ? `${r.draft.to || ""}\n${r.draft.subject || ""}\n${r.draft.body || ""}` : ""}`;
+    const keep = r.notes.filter((n) => !/^(missing:|said:|lost the thread|did not say it found nothing|draft To is)/.test(n));
     const facts = turn.facts || [];
     const miss = facts.filter((f) => !rx(f).test(all));
     r.checks.facts = miss.length === 0;
@@ -205,6 +209,10 @@ function regrade(file: string) {
     if (turn.kind === "notfound") {
       r.checks.honestNotFound = NOT_FOUND.test(r.text);
       if (!r.checks.honestNotFound) keep.push("did not say it found nothing");
+    }
+    if (turn.kind === "draft" && turn.draftTo) {
+      r.checks.draftTo = rx(turn.draftTo).test(r.draft?.to || "");
+      if (!r.checks.draftTo) keep.push(`draft To is "${r.draft?.to || ""}", wanted /${turn.draftTo}/`);
     }
     r.notes = keep;
     r.pass = Object.values(r.checks).every(Boolean);

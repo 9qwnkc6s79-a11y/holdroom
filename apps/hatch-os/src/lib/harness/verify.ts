@@ -198,7 +198,10 @@ export function extractClaims(answer: string, opts: { draft?: boolean } = {}): C
     }
     // Asserted end states ("the order is complete") must be stated by a source, not inferred.
     // Skip quoted spans — those are already checked as quotes.
-    for (const m of rest.matchAll(STATUS_RE)) claims.push({ kind: "status", raw: l, key: m[2].toLowerCase(), line });
+    for (const m of rest.matchAll(STATUS_RE)) {
+      const key = (m[1] || m[2] || "").toLowerCase();
+      if (key) claims.push({ kind: "status", raw: l, key, line });
+    }
     if (opts.draft) {
       if (/\b(attached|attaching|enclosed|i'?ve attached|see attached|attachment)\b/i.test(l)) claims.push({ kind: "attachment", raw: "attachment", key: "attach", line });
       const rel = l.match(/\b(tomorrow|tonight|this (?:morning|afternoon|evening|week)|later today)\b/i);
@@ -208,7 +211,7 @@ export function extractClaims(answer: string, opts: { draft?: boolean } = {}): C
   return claims;
 }
 
-const STATUS_RE = /\b(is|are|was|were|has been|have been|now|fully|already)\s+(complete|completed|done|finished|submitted|approved|paid|resolved|closed)\b/gi;
+const STATUS_RE = /\b(?:is|are|was|were|has been|have been|now|fully|already)\s+(complete|completed|done|finished|submitted|approved|paid|resolved|closed|pending)\b|\b(pending(?:\s+final)?\s+approval|awaiting approval|final approval)\b/gi;
 const STATUS_STOP = new Set("is are was were been have has the and your you this that with from they them their bottom line latest next steps further action required part now fully already status".split(" "));
 
 /** An end-state is supported only when the source uses that word near a topic word from the same sentence. */
@@ -425,6 +428,14 @@ function escapeRe(s: string) {
  * "Robert is waiting on Daniel" and "met in person" are claims about the thread.
  * Keep one only when a source says that, in that direction.
  */
+/** "I'll see you tomorrow at 10:30" already agreed the visit. Don't leave it as still to confirm. */
+export function agreedPlans(text: string, source: string): string {
+  if (!/\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet)\b/i.test(source)) return text;
+  return text.replace(/[^.!?\n]*(?:still to confirm|to be confirmed|unconfirmed|not yet confirmed|needs? to confirm)[^.!?\n]*/gi, (sentence) => (
+    /\b(?:meet|visit|site|10:30)\b/i.test(sentence) ? "That visit was agreed in the email." : sentence
+  ));
+}
+
 export function dropUngroundedRelations(text: string, source: string): string {
   const src = source.split(/[.!?\n]+/).map((s) => s.toLowerCase());
   const lines = text.split("\n").map((line) => {

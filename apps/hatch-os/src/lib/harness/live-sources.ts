@@ -195,34 +195,43 @@ export function chooseHumanReply(
 
 const STORE_NEAR = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|South Store)\b/i;
 
-/** Every invoice row in a statement, including ones past the text we keep for the model. */
+const MONEY = String.raw`\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})`;
+
+/** Amount labeled Total/Amount/Balance due, not a nearby line-item or two numbers jammed together. */
+function labeledAmount(window: string): string {
+  const labeled = window.match(new RegExp(`(?:total due|amount due|balance due|invoice of|total:|balance:|total\\s+)[\\s\\S]{0,40}${MONEY}`, "i"))
+    || window.match(new RegExp(`${MONEY}[\\s\\S]{0,24}(?:total due|amount due|balance due)`, "i"));
+  return labeled?.[1]?.replace(/,/g, "") || "";
+}
+
+/**
+ * Square puts the number in "invoice waiting (#1922)" and the amount in "Total Due $753.75".
+ * A bare #19413 next to other digits is not an invoice.
+ */
 export function invoiceDigest(text: string): string {
   const lines: string[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(/(?:invoice\s*)?#\s*(\d{3,})\b/gi)) {
-    const id = match[1];
-    if (seen.has(id)) continue;
-    const at = match.index || 0;
-    const lineStart = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
-    const lineEnd = text.indexOf("\n", at);
-    const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
-    const rawWindow = text.slice(at, Math.min(text.length, at + 320));
-    const afterId = rawWindow.slice(match[0].length);
-    const nextId = afterId.search(/(?:invoice\s*)?#\s*\d{3,}\b/i);
-    const window = nextId >= 0 ? rawWindow.slice(0, match[0].length + nextId) : rawWindow;
-    const backRaw = text.slice(Math.max(0, at - 80), at);
-    const back = /(?:invoice\s*)?#\s*\d{3,}\b/i.test(backRaw) ? "" : backRaw;
-    const amount = (line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/) || window.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/))?.[1]?.replace(/,/g, "");
+  const push = (id: string, amount: string, store: string, window: string) => {
     const value = Number(amount);
-    if (!amount || !Number.isFinite(value) || value <= 0 || value >= 20000) continue;
-    const forward = `${line}\n${window}`;
-    const store = (forward.match(STORE_NEAR) || back.match(STORE_NEAR))?.[1] || "";
-    const receipt = /\byou paid an invoice\b|\bpayment receipt\b/i.test(forward);
-    const stillOpen = /\boverdue\b|\binvoice waiting\b/i.test(forward);
-    const paid = receipt && !stillOpen;
+    if (!id || seen.has(id) || !Number.isFinite(value) || value <= 0 || value >= 20000) return;
     seen.add(id);
-    const storeName = store.replace(/\b\w/g, (letter) => letter.toUpperCase());
-    lines.push(`Invoice #${id} | $${amount} | ${storeName} | ${paid ? "paid" : "open"}`);
+    const receipt = /\byou paid an invoice\b|\bpayment receipt\b/i.test(window);
+    const stillOpen = /\boverdue\b|\binvoice waiting\b/i.test(window);
+    const storeName = (store.match(STORE_NEAR)?.[1] || "").replace(/\b\w/g, (letter) => letter.toUpperCase());
+    lines.push(`Invoice #${id} | $${amount} | ${storeName} | ${receipt && !stillOpen ? "paid" : "open"}`);
+  };
+  for (const match of text.matchAll(/(?:invoice waiting|you paid an invoice!?)\s*\(#\s*(\d{3,})\)/gi)) {
+    const at = match.index || 0;
+    const chunk = text.slice(Math.max(0, at - 500), at + 800);
+    const next = chunk.slice(match[0].length).search(/invoice waiting\s*\(#/i);
+    const window = next >= 0 ? chunk.slice(0, match[0].length + next) : chunk;
+    push(match[1], labeledAmount(window) || text.slice(0, at).match(new RegExp(`invoice of\\s*${MONEY}`, "i"))?.[1]?.replace(/,/g, "") || "", window, window);
+  }
+  for (const part of text.split(/(?=^Invoice\s*#\s*\d{3,})/im)) {
+    const id = part.match(/^Invoice\s*#\s*(\d{3,})/i)?.[1];
+    if (!id) continue;
+    const head = part.split(/\n/).slice(0, 8).join("\n");
+    push(id, labeledAmount(head), head, part.slice(0, 500));
   }
   return lines.length ? `Invoices in this message:\n${lines.join("\n")}` : "";
 }
@@ -259,11 +268,11 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
   const perAccount = await Promise.all(
     usable.map(async (account, index) => {
       const listRes = await getJsonResult<{ threads?: { id: string; snippet?: string }[] }>(
-        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=20&q=${encodeURIComponent(query)}`,
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${/\b(?:invoice|owe|tacos)\b/i.test(query) ? 20 : 8}&q=${encodeURIComponent(query)}`,
         account.accessToken,
       );
       if (!listRes.ok) return { ok: false as const, err: listRes, hits: [] as Hit[] };
-      const threads = (listRes.data.threads || []).slice(0, 20);
+      const threads = (listRes.data.threads || []).slice(0, /\b(?:invoice|owe|tacos)\b/i.test(query) ? 20 : 8);
       const metas = await Promise.all(
         threads.map((thread) =>
           getJsonResult<{ id: string; messages?: { snippet?: string; internalDate?: string; payload?: GmailPart }[] }>(

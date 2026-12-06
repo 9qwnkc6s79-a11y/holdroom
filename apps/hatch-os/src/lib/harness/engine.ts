@@ -16,7 +16,7 @@ import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL,
 import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
-import { buildCorpus, dropUngroundedRelations, verifyAnswer } from "./verify.ts";
+import { agreedPlans, buildCorpus, dropUngroundedRelations, verifyAnswer } from "./verify.ts";
 
 export type Lane = "ask" | "agent";
 
@@ -1193,7 +1193,7 @@ function selectDraftMail(state: HarnessState, rawRef: string, rawTo: string): Ev
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word.length > 3 && !/^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your)$/.test(word) && word !== person);
-  const byRef = mail.find((item) => rawRef && (item.ref === rawRef || item.meta?.threadRef === rawRef || item.meta?.gmailThreadId === rawRef));
+  const byRef = mail.find((item) => rawRef && (item.ref === rawRef || item.meta?.threadRef === rawRef || item.meta?.gmailThreadId === rawRef || item.ref?.endsWith(`:${rawRef}`)));
   const ranked = mail
     .map((item) => {
       const hay = `${item.title}\n${item.text}`.toLowerCase();
@@ -1207,7 +1207,8 @@ function selectDraftMail(state: HarnessState, rawRef: string, rawTo: string): Ev
       return { item, score };
     })
     .sort((a, b) => b.score - a.score);
-  const chosen = byRef || ranked.find((row) => row.score > 0)?.item;
+  const refOk = byRef && (!person || threadMentionsPerson(byRef, person)) ? byRef : undefined;
+  const chosen = refOk || ranked.find((row) => row.score > 0)?.item;
   if (chosen) state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
   return chosen;
 }
@@ -1242,23 +1243,20 @@ function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>)
   const rawSubject = str(args.subject);
   const rawBody = str(args.body || args.text);
   const rawRef = str(args.thread_ref || args.threadRef || args.ref);
-  const matched =
-    selectDraftMail(state, rawRef, rawTo) ||
-    state.evidence.find((e) => e.source === "mail" && !e.shallow && rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
-    state.evidence.find((e) => e.source === "mail" && !e.shallow && state.anchor?.refs?.includes(e.ref || ""));
+  const matched = selectDraftMail(state, rawRef, rawTo);
   const threadAddr = matched ? humanReplyOn(matched) : "";
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
   const addrMatchesPerson = !person || threadAddr.toLowerCase().includes(person);
   const resolvedTo = threadAddr && addrMatchesPerson ? threadAddr : resolveDraftAddress(rawTo, state);
   const body = rawBody && resolvedTo ? rawBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : rawBody;
-  const fallbackSub = matched?.meta?.subject || matched?.title || state.anchor?.subjects?.[0] || "";
-  const resolvedSubject = rawSubject || (fallbackSub ? (/^re:/i.test(fallbackSub) ? fallbackSub : `Re: ${fallbackSub}`) : "");
+  const threadSub = matched?.meta?.subject || matched?.title || "";
+  const resolvedSubject = threadSub ? (/^re:/i.test(threadSub) ? threadSub : `Re: ${threadSub}`) : rawSubject;
   return {
     id: `draft-${Date.now().toString(36)}`,
     to: resolvedTo,
     subject: resolvedSubject,
     body: body ? verifyFinal(state, body, true) : body,
-    threadRef: matched?.meta?.threadRef || matched?.ref || (rawRef || undefined),
+    threadRef: matched?.meta?.threadRef || matched?.ref,
     gmailThreadId: matched?.meta?.gmailThreadId,
     accountEmail: matched?.meta?.accountEmail,
     inReplyTo: matched?.meta?.inReplyTo,
@@ -1291,7 +1289,31 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
   const calls = (output.toolCalls || []).filter((call) => call && call.name);
   const draftCall = calls.find((call) => call.name === "email_draft" || (call.name === "email_send" && state.intent.kind === "draft_reply"));
   if (draftCall) {
-    state.emailDraft = buildEmailDraftCard(state, draftCall.arguments || {});
+    const rawToArg = typeof draftCall.arguments?.to === "string" ? draftCall.arguments.to : "";
+    const person = askedPerson(state.query) || askedPerson(`to ${rawToArg}`);
+    const personMail = person ? state.evidence.filter((item) => item.source === "mail" && threadMentionsPerson(item, person)) : [];
+    const unread = personMail.filter((item) => item.shallow && item.ref);
+    if (person && !personMail.some((item) => !item.shallow) && unread.length) {
+      state.plan.unshift(...unread.slice(0, 3).map((item) => ({ op: "read" as const, source: "mail" as const, ref: item.ref || "", title: item.title, score: item.score })));
+      state.phase = "gather";
+      return;
+    }
+    if (person && !personMail.length && !state.searched.some((line) => line.startsWith(`person:${person}`))) {
+      state.searched.push(`person:${person}`);
+      state.plan.unshift({ op: "search", source: "mail", queries: [person, `from:${person} OR to:${person}`], tried: 0 });
+      state.phase = "gather";
+      pushActivity(state.activity, { kind: "searching", label: `Searching mail for ${person}`, source: "gmail" });
+      return;
+    }
+    const card = buildEmailDraftCard(state, draftCall.arguments || {});
+    if (person && !card.to) {
+      state.emailDraft = undefined;
+      state.answer = `I couldn't find an email thread with ${person} to reply on. Which address should I use?`;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No thread for that reply", status: "done" });
+      return;
+    }
+    state.emailDraft = card;
     state.answer = "";
     state.phase = "done";
     pushActivity(state.activity, { kind: "done", label: "Draft ready", status: "done" });
@@ -1446,13 +1468,15 @@ function invoiceGrounding(state: HarnessState, text: string): string {
       return STORE_RE.test(window) && !window.includes(fact.store!.toLowerCase());
     });
     const missing = open.some((fact) => !cleaned.includes(fact.amount)) || paid.some((fact) => !cleaned.includes(fact.amount));
+    const knownIds = new Set(facts.map((fact) => fact.id).filter(Boolean));
+    const unknownId = [...cleaned.matchAll(/#\s*(\d{3,})/g)].some((match) => !knownIds.has(match[1]));
     const unnamed = /listed on the invoice|couldn't name the store|could not name/i.test(cleaned);
     const paidCalledDue = paid.some((fact) => {
       const at = cleaned.indexOf(fact.amount);
       if (at < 0) return false;
       return !/\bpaid\b/i.test(cleaned.slice(Math.max(0, at - 40), at + 80));
     });
-    if (!wrongStore && !missing && !unnamed && !paidCalledDue) return cleaned;
+    if (!wrongStore && !missing && !unnamed && !paidCalledDue && !unknownId) return cleaned;
     const dueLines = open.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} is ${storeTitle(fact.store!)}.`);
     const paidLine = paid.length
       ? `Marked paid in the statement: ${paid.map((fact) => `$${fact.amount}${fact.id ? ` (#${fact.id})` : ""} ${storeTitle(fact.store!)}`).join("; ")}.`
@@ -1485,7 +1509,8 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {
     text = replaceEventEditLinks(text, state.evidence);
-    text = dropUngroundedRelations(text, state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n"));
+    const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+    text = agreedPlans(dropUngroundedRelations(text, sourceText), sourceText);
   }
   if (!draft) {
     const honest = missingOrderAnswer(state);

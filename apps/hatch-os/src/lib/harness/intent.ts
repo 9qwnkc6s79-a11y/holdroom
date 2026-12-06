@@ -289,6 +289,9 @@ export function analyzeIntent(
   }
   const topicQuery = topic.length && topic.length < terms.length ? topic.slice(0, 4).join(" ") : broad.length > 1 ? broad.join(" OR ") : undefined;
   if (kind === "draft_reply") {
+    const named = lower.match(/\b(?:reply to|email to|write to|to)\s+([a-z]{2,})\b/);
+    const who = named && !/^(?:the|a|an|me|him|her|them|this|that|sign|it|us)$/.test(named[1]) ? named[1] : "";
+    if (who) queries.unshift(`${who} ${topic.slice(0, 3).join(" ")}`.trim(), `from:${who} OR to:${who}`);
     const person = entities.find((e) => e.kind === "person" && e.email);
     if (person) queries.splice(Math.min(1, queries.length), 0, `from:${person.email} OR to:${person.email}`);
   }
@@ -415,7 +418,7 @@ export function isOrderStatusAsk(query: string, kind?: IntentKind): boolean {
 // Strong: this sentence is itself an order/invoice/shipping record.
 const STRONG_RECORD = /\b(?:purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|invoice\s*#\s*[A-Z0-9-]+)/i;
 // Weak: the word appears in reviews ("catering invoices", "coffee orders were up") and must sit in the same sentence as the subject.
-const WEAK_RECORD = /\b(?:invoices?|invoiced|(?:has\s+)?shipped|(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order)|delivery\s+(?:confirmation|scheduled|notice|date))\b/i;
+const WEAK_RECORD = /\b(?:invoice\s*#\s*\d{3,}|(?:has\s+)?shipped|(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order)|delivery\s+(?:confirmation|scheduled|notice|date))\b/i;
 const ORDER_RECORD_NEGATION = /\b(?:no|not|without|never|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|don'?t|do not|doesn'?t|does not|haven'?t|have not|hasn'?t|has not)\b(?:\s+\w+){0,4}\s+(?:an?\s+|the\s+|any\s+|our\s+|my\s+)?(?:purchase\s+order|orders?|invoices?|shipping|shipments?)\b/gi;
 
 const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
