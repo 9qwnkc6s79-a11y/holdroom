@@ -95,6 +95,20 @@ export async function listAgents(): Promise<Agent[]> {
   return Array.isArray(data.agents) ? data.agents : [];
 }
 
+export function saveAgent(body: {
+  id?: string;
+  name: string;
+  title?: string;
+  description?: string;
+  pinned?: boolean;
+}): Promise<{ agent: Agent }> {
+  return apiJson("/api/agents", { method: "POST", body: JSON.stringify(body) });
+}
+
+export function deleteAgent(id: string): Promise<{ ok: boolean }> {
+  return apiJson(`/api/agents?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function listThreads(): Promise<ChatThread[]> {
   const data = await apiJson<{ threads?: ChatThread[] }>("/api/threads");
   return Array.isArray(data.threads) ? data.threads : [];

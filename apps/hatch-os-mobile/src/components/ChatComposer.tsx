@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Image, Modal, PanResponder, Pressable, TextInput, View } from "react-native";
+import { Image, Modal, PanResponder, Platform, Pressable, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import type { DraftFile } from "@/api/types";
@@ -7,7 +7,7 @@ import { transcribeClip } from "@/api/client";
 import { T, uiFont } from "@/components/chrome";
 import { IconArrowUp, IconCamera, IconFiles, IconMic, IconPhoto, IconPlus } from "@/components/icons";
 import { HOST_STT_UNAVAILABLE, startListening, type SpeechSession } from "@/lib/speech";
-import { composeDictation } from "@/lib/derive";
+import { composeDictation, composerControls } from "@/lib/derive";
 import { isPhoto } from "@/lib/photos";
 import { PressableScale } from "@/components/PressableScale";
 import { hapticLight, hapticMedium, hapticRigid } from "@/lib/haptics";
@@ -53,8 +53,10 @@ export function ChatComposer({
   const base = useRef("");
   const valueRef = useRef(value);
   valueRef.current = value;
+  const [transcribing, setTranscribing] = useState(false);
   const busy = attachments.some((file) => file.reading);
   const ready = !busy && (value.trim().length > 0 || attachments.some((file) => !file.error));
+  const controls = composerControls(value, ready);
 
   function closeThen(run: () => Promise<void>) {
     setOpen(false);
@@ -124,9 +126,6 @@ export function ChatComposer({
     }
     hearing.current = session;
     setListening(true);
-    if (!session.onDevice) {
-      setPickerError("On-device speech isn’t available. Hatch will use your firm’s host when you stop.");
-    }
   }
 
   async function endSession(): Promise<{ onDevice: boolean; clip: string | null }> {
@@ -139,23 +138,31 @@ export function ChatComposer({
   }
 
   async function hostText(clip: string | null): Promise<string> {
-    if (!clip) return "";
-    const server = await transcribeClip({ uri: clip, name: "dictation.wav", mimeType: "audio/wav" });
-    if (server.stub || !server.text.trim()) {
-      setPickerError(HOST_STT_UNAVAILABLE);
+    if (!clip) {
+      setPickerError("Hatch didn’t hear anything. Try again.");
       return "";
     }
-    return server.text.trim();
+    setTranscribing(true);
+    setPickerError("");
+    try {
+      const server = await transcribeClip({ uri: clip, name: "dictation.wav", mimeType: "audio/wav" });
+      if (server.stub || !server.text.trim()) {
+        setPickerError(server.note || HOST_STT_UNAVAILABLE);
+        return "";
+      }
+      return server.text.trim();
+    } catch (error) {
+      setPickerError(error instanceof Error && error.message ? error.message : HOST_STT_UNAVAILABLE);
+      return "";
+    } finally {
+      setTranscribing(false);
+    }
   }
 
   async function stopRecording() {
     void hapticMedium();
-    const { onDevice, clip } = await endSession();
-    if (onDevice) return;
-    const text = await hostText(clip).catch(() => {
-      setPickerError(HOST_STT_UNAVAILABLE);
-      return "";
-    });
+    const { clip } = await endSession();
+    const text = await hostText(clip);
     if (text) applyHeard(text);
     else onChangeText(base.current);
   }
@@ -169,18 +176,13 @@ export function ChatComposer({
 
   async function sendRecording() {
     void hapticMedium();
-    const { onDevice, clip } = await endSession();
-    if (!onDevice) {
-      const text = await hostText(clip).catch(() => {
-        setPickerError(HOST_STT_UNAVAILABLE);
-        return "";
-      });
-      if (!text) {
-        onChangeText(base.current);
-        return;
-      }
-      applyHeard(text);
+    const { clip } = await endSession();
+    const text = await hostText(clip);
+    if (!text) {
+      onChangeText(base.current);
+      return;
     }
+    applyHeard(text);
     onSend();
   }
 
@@ -199,6 +201,7 @@ export function ChatComposer({
   return (
     <View style={{ paddingTop: 8, paddingHorizontal: 12, paddingBottom: 10, backgroundColor: colors.bg }}>
       {pickerError ? <T style={[type.cardSubcopy, { color: colors.amberSoft, marginBottom: 8 }]}>{pickerError}</T> : null}
+      {transcribing ? <T style={[type.cardSubcopy, { color: colors.fgSecondary, marginBottom: 8 }]}>Transcribing on your firm’s host…</T> : null}
       {attachments.length ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
           {attachments.map((file) => {
@@ -256,12 +259,14 @@ export function ChatComposer({
             placeholder={placeholder}
             placeholderTextColor={colors.muted}
             multiline
-            style={[uiFont, type.inputText, { flex: 1, color: colors.fg, paddingVertical: 8, maxHeight: 108, textAlignVertical: "center" }]}
+            style={[uiFont, type.inputText, { flex: 1, color: colors.fg, paddingVertical: 8, maxHeight: 108, textAlignVertical: "center" }, Platform.OS === "web" ? ({ outlineStyle: "none" } as unknown as typeof type.inputText) : null]}
           />
-          <Pressable accessibilityRole="button" accessibilityLabel="Dictate" hitSlop={6} onPress={() => void dictate()} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" }}>
-            <IconMic size={18} color={colors.fgSecondary} />
-          </Pressable>
-          {ready ? (
+          {controls.showMic ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Dictate" hitSlop={6} onPress={() => void dictate()} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" }}>
+              <IconMic size={18} color={colors.fgSecondary} />
+            </Pressable>
+          ) : null}
+          {controls.showSend ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Send"
@@ -276,9 +281,11 @@ export function ChatComposer({
               <IconArrowUp size={16} color={colors.bg} strokeWidth={2} />
             </Pressable>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="Voice mode" hitSlop={6} onPress={() => { void hapticLight(); onVoice(); }} style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: colors.blueButton }}>
-            <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.white, opacity: 0.95 }} />
-          </Pressable>
+          {controls.showVoice ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Voice mode" hitSlop={6} onPress={() => { void hapticLight(); onVoice(); }} style={{ width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: colors.blueButton }}>
+              <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.white, opacity: 0.95 }} />
+            </Pressable>
+          ) : null}
         </View>
       )}
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>

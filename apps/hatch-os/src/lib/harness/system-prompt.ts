@@ -124,9 +124,13 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   const intent = input.intent;
   const who = [input.firmName ? `Firm: ${input.firmName}.` : "", input.userName ? `You are talking with ${input.userName}.` : ""].filter(Boolean).join(" ");
   if (intent.kind === "chat" && !intent.needsTools && !input.evidenceBlock) {
+    const connected = input.connected.length
+      ? `Connected on this host: ${input.connected.join(", ")}.`
+      : "Nothing is connected yet. Email, Drive, and calendar are not linked.";
     const chatSections: string[] = [
       "You are Hatch, a sharp, concise private AI assistant. Reply directly and naturally in 1-3 short sentences (or just the answer for math/thanks). Never mention firm emails, files, records, or correspondence unless the user asked about them, and never use a briefing template. For slang, jokes, or pop culture, answer casually from general knowledge (it is fine to say a phrase is informal or crude) and never tie it to a person or message.",
       clockLine(input, who),
+      intent.capability ? `${connected} Answer only from that list. Do not invent messages or files.` : "",
       input.ethics ? `Firm rules from Model & Ethics (follow these):\n${input.ethics}` : "",
       input.settingsBlock || "",
       input.guidance || "",

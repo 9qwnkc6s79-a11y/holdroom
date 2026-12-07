@@ -3,6 +3,7 @@ import { Image, Linking, Modal, Pressable, View } from "react-native";
 import { getAuthToken } from "@/api/client";
 import type { ChatAttachment, ChatMessage, Source } from "@/api/types";
 import { T } from "@/components/chrome";
+import { citedSources } from "@/lib/cited";
 import { isWaitStatus } from "@/lib/derive";
 import { remoteImageUrl, savedImageUri } from "@/lib/photos";
 import { colors, type } from "@/theme/presenceTokens";
@@ -78,10 +79,7 @@ export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRe
   const images = (message.attachments || []).filter((file) => file.kind === "Image");
   const others = (message.attachments || []).filter((file) => file.kind !== "Image");
   const linkedSources = !user
-    ? (message.sources || [])
-        .filter((src): src is Source & { url: string } => Boolean(src.url && /^https?:\/\//i.test(src.url)))
-        .filter((src, idx, arr) => arr.findIndex((x) => x.url === src.url) === idx)
-        .slice(0, 4)
+    ? citedSources(text, message.sources).filter((src): src is Source & { url: string } => Boolean(src.url && /^https?:\/\//i.test(src.url)))
     : [];
   if (!text && !images.length && !others.length && !message.failed) return null;
   return (

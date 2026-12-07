@@ -22,6 +22,8 @@ export interface Agent {
   writeDepartmentId: string;
   icon?: string;
   muted?: boolean;
+  /** A pin the person set. Seed defaults are not “the first two rows”. */
+  pinned?: boolean;
 }
 
 export interface ApprovalInput {

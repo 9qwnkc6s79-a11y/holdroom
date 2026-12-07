@@ -23,7 +23,7 @@ import type {
 } from "./types.ts";
 import { scrubVaultSecrets } from "./vault.ts";
 import { iconForAgent } from "./bot-icons.ts";
-import { AGENTS, AGENT_COLORS, FIRM_MODEL, type HatchAgent } from "./agents.ts";
+import { AGENTS, AGENT_COLORS, FIRM_MODEL, withSeedAgents, type HatchAgent } from "./agents.ts";
 import { hatchDataDir } from "./data-dir.ts";
 
 export interface Chunk {
@@ -1036,9 +1036,7 @@ export function saveRoutine(input: {
 }
 
 export function listStoredAgents(): HatchAgent[] {
-  const agents = readState().agents;
-  if (!agents?.length) return defaultAgents();
-  return agents.map((agent) => normalizeAgent(agent));
+  return withSeedAgents(readState().agents || []).map((agent) => normalizeAgent(agent));
 }
 
 export function resolveAgent(id?: string | null): HatchAgent {
@@ -1049,6 +1047,7 @@ export function resolveAgent(id?: string | null): HatchAgent {
 export function saveStoredAgent(input: Partial<HatchAgent> & { name: string }): HatchAgent {
   return withFileLock(STATE, () => {
     const state = readState();
+    state.agents = withSeedAgents(state.agents);
     const name = input.name.trim().slice(0, 40) || "Agent";
     if (input.id) {
       const existing = state.agents.find((agent) => agent.id === input.id);
@@ -1078,7 +1077,7 @@ export function saveStoredAgent(input: Partial<HatchAgent> & { name: string }): 
       muted: Boolean(input.muted),
       pinned: Boolean(input.pinned),
     });
-    state.agents.unshift(agent);
+    state.agents.push(agent);
     if (!state.rooms.some((room) => room.id === id)) {
       state.rooms.push({
         id,

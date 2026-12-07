@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AppState } from "react-native";
 import {
   ApiError,
   createThread as createThreadRequest,
+  deleteAgent as deleteAgentRequest,
   deleteThread as deleteThreadRequest,
   extractFile,
   hostStatus,
@@ -13,13 +15,17 @@ import {
   postApproval,
   postChat,
   postEmailDraft,
+  saveAgent,
   type ChatRequest,
   type LocalUpload,
 } from "@/api/client";
 import type { Agent, ChatAttachment, ChatMessage, ChatThread, DraftFile, EmailDraftCard as EmailDraftCardType, HatchFile, HostStatus, RoutineEdits } from "@/api/types";
 import { DEMO_AGENTS, demoThreads } from "@/demo/seed";
 import { demoMode } from "@/demo/mode";
+import { EMPTY_AGENT_PREFS, parseAgentCache, parseAgentPrefs, presentAgents, withHidden, withName, withPin, type AgentPrefs } from "@/lib/agent-prefs";
+import { BUILTIN_AGENTS, agentOrBuiltin, isSeededAgent } from "@/lib/builtins";
 import { accessibleDepartments, acceptedFilename, activityLine, explainFailure, isWaitStatus, kindFromFilename, presenceState } from "@/lib/derive";
+import { kvGet, kvSet } from "@/lib/kv";
 import { isPhoto, keepImage, preparePhoto } from "@/lib/photos";
 import { hapticWarning } from "@/lib/haptics";
 import type { SphereState } from "@/shader/sphereStates";
@@ -52,6 +58,8 @@ interface HatchValue {
   status: HostStatus | null;
   hostError: string;
   refreshing: boolean;
+  agentsHydrated: boolean;
+  hiddenIds: string[];
   turns: Record<string, Turn>;
   sphere: SphereState;
   refresh: () => Promise<void>;
@@ -61,11 +69,18 @@ interface HatchValue {
   prepareAttachment: (file: LocalUpload & { id?: string }, departmentId: string, onUpdate?: (patch: Partial<DraftFile>) => void) => Promise<DraftFile>;
   startThread: (agentId: string) => Promise<string | null>;
   archiveThread: (threadId: string) => Promise<void>;
+  renameAgent: (id: string, name: string) => Promise<string | null>;
+  setAgentPinned: (id: string, pinned: boolean) => Promise<void>;
+  hideAgent: (id: string) => Promise<"hidden" | "deleted">;
+  unhideAgent: (id: string) => Promise<void>;
+  resolveAgent: (id: string) => Agent | undefined;
   messagesFor: (agentId: string, threadId?: string) => ChatMessage[];
   phaseFor: (agentId: string) => SphereState;
 }
 
 const HatchContext = createContext<HatchValue | null>(null);
+const AGENT_CACHE_KEY = "hatch.agents.cache.v1";
+const AGENT_PREFS_KEY = "hatch.agent.prefs.v1";
 
 function latestThread(threads: ChatThread[], agentId: string, threadId?: string): ChatThread | undefined {
   if (threadId) return threads.find((thread) => thread.id === threadId);
@@ -82,16 +97,20 @@ function messageOf(error: unknown): string {
 
 export function HatchProvider({ children }: { children: ReactNode }) {
   const { session } = useSession();
-  const [agents, setAgents] = useState<Agent[]>([]);
+  const [rawAgents, setRawAgents] = useState<Agent[]>([]);
+  const [prefs, setPrefs] = useState<AgentPrefs>(EMPTY_AGENT_PREFS);
+  const [agentsHydrated, setAgentsHydrated] = useState(false);
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [files, setFiles] = useState<HatchFile[]>([]);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [hostError, setHostError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const agents = useMemo(() => presentAgents(rawAgents, prefs), [prefs, rawAgents]);
   const [turns, setTurns] = useState<Record<string, Turn>>({});
   const turnsRef = useRef(turns);
   const threadsRef = useRef(threads);
   const agentsRef = useRef(agents);
+  const prefsRef = useRef(prefs);
   const sessionRef = useRef(session);
   const queues = useRef<Record<string, QueueItem[]>>({});
   const pumping = useRef<Set<string>>(new Set());
@@ -102,6 +121,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
   turnsRef.current = turns;
   threadsRef.current = threads;
   agentsRef.current = agents;
+  prefsRef.current = prefs;
   sessionRef.current = session;
 
   const writeTurn = useCallback((agentId: string, recipe: (current: Turn | undefined) => Turn | undefined) => {
@@ -117,11 +137,12 @@ export function HatchProvider({ children }: { children: ReactNode }) {
     const current = sessionRef.current;
     if (!current) return;
     if (demoMode()) {
-      setAgents(DEMO_AGENTS);
+      setRawAgents(DEMO_AGENTS);
       setThreads((existing) => (existing.length ? existing : demoThreads()));
       setFiles([]);
       setStatus({ ok: true, label: "Demo seed on this phone", modelState: "demo" });
       setHostError("");
+      setAgentsHydrated(true);
       return;
     }
     setRefreshing(true);
@@ -133,7 +154,10 @@ export function HatchProvider({ children }: { children: ReactNode }) {
         hostStatus(),
         ...departments.map((id) => listFiles(id)),
       ]);
-      if (agentsResult.status === "fulfilled") setAgents(agentsResult.value);
+      if (agentsResult.status === "fulfilled") {
+        setRawAgents(agentsResult.value);
+        void kvSet(AGENT_CACHE_KEY, JSON.stringify(agentsResult.value));
+      }
       if (threadsResult.status === "fulfilled") {
         threadsRef.current = threadsResult.value;
         setThreads(threadsResult.value);
@@ -150,17 +174,43 @@ export function HatchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!session) {
       generation.current += 1;
-      setAgents([]);
+      setRawAgents([]);
+      setPrefs(EMPTY_AGENT_PREFS);
+      setAgentsHydrated(false);
       setThreads([]);
       setFiles([]);
       setStatus(null);
+      setHostError("");
       setTurns({});
       turnsRef.current = {};
       queues.current = {};
       return;
     }
+    let cancel = false;
+    void (async () => {
+      const [cached, stored] = await Promise.all([
+        kvGet(AGENT_CACHE_KEY).then(parseAgentCache),
+        kvGet(AGENT_PREFS_KEY).then(parseAgentPrefs),
+      ]);
+      if (cancel) return;
+      setPrefs(stored);
+      if (!demoMode() && cached.length) {
+        setRawAgents((current) => (current.length ? current : cached));
+      }
+      setAgentsHydrated(true);
+    })();
     void refresh();
+    return () => {
+      cancel = true;
+    };
   }, [refresh, session]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active") void refresh();
+    });
+    return () => sub.remove();
+  }, [refresh]);
 
   useEffect(() => {
     const ids = new Set<string>();
@@ -251,7 +301,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
 
   const runItem = useCallback(
     async (item: QueueItem, gen: number) => {
-      const agent = agentsRef.current.find((entry) => entry.id === item.agentId) || agentsRef.current[0];
+      const agent = agentOrBuiltin(agentsRef.current, item.agentId) || presentAgents(BUILTIN_AGENTS, prefsRef.current).find((entry) => entry.id === item.agentId);
       const currentSession = sessionRef.current;
       const assistantId = `local-a-${Date.now()}`;
       if (!agent || !currentSession) {
@@ -519,8 +569,76 @@ export function HatchProvider({ children }: { children: ReactNode }) {
     [refresh, writeTurn],
   );
 
+  const rememberPrefs = useCallback(async (next: AgentPrefs) => {
+    prefsRef.current = next;
+    setPrefs(next);
+    await kvSet(AGENT_PREFS_KEY, JSON.stringify(next));
+  }, []);
+
+  const pushAgent = useCallback(async (agent: Agent) => {
+    try {
+      if (demoMode()) return;
+      await saveAgent({
+        id: agent.id,
+        name: agent.name,
+        title: agent.title,
+        description: agent.description,
+        pinned: Boolean(agent.pinned),
+      });
+    } catch {
+      /* The phone copy is what the list shows. The host catches up when it can. */
+    }
+  }, []);
+
+  const renameAgent = useCallback(async (id: string, name: string) => {
+    const trimmed = name.trim().slice(0, 40);
+    if (!trimmed) return "Name the assistant.";
+    const agent = agentOrBuiltin(agentsRef.current, id);
+    if (!agent) return "That assistant isn’t on this phone.";
+    const next = withName(prefsRef.current, id, trimmed);
+    await rememberPrefs(next);
+    await pushAgent({ ...agent, name: trimmed });
+    return null;
+  }, [pushAgent, rememberPrefs]);
+
+  const setAgentPinned = useCallback(async (id: string, pinned: boolean) => {
+    const agent = agentOrBuiltin(agentsRef.current, id);
+    if (!agent) return;
+    const next = withPin(prefsRef.current, id, pinned);
+    await rememberPrefs(next);
+    await pushAgent({ ...agent, name: next.names[id]?.trim() || agent.name, pinned });
+  }, [pushAgent, rememberPrefs]);
+
+  const hideAgent = useCallback(async (id: string) => {
+    if (!isSeededAgent(id)) {
+      if (!demoMode()) {
+        try {
+          await deleteAgentRequest(id);
+          setRawAgents((current) => {
+            const next = current.filter((agent) => agent.id !== id);
+            void kvSet(AGENT_CACHE_KEY, JSON.stringify(next));
+            return next;
+          });
+          return "deleted" as const;
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 400) throw error;
+        }
+      }
+    }
+    await rememberPrefs(withHidden(prefsRef.current, id, true));
+    return "hidden" as const;
+  }, [rememberPrefs]);
+
+  const unhideAgent = useCallback(async (id: string) => {
+    await rememberPrefs(withHidden(prefsRef.current, id, false));
+  }, [rememberPrefs]);
+
+  const resolveAgent = useCallback((id: string) => {
+    return agents.find((agent) => agent.id === id) || presentAgents(BUILTIN_AGENTS, prefs).find((agent) => agent.id === id);
+  }, [agents, prefs]);
+
   const startThread = useCallback(async (agentId: string) => {
-    const agent = agentsRef.current.find((entry) => entry.id === agentId);
+    const agent = agentOrBuiltin(agentsRef.current, agentId) || presentAgents(BUILTIN_AGENTS, prefsRef.current).find((entry) => entry.id === agentId);
     if (!agent) return null;
     if (demoMode()) {
       const now = new Date().toISOString();
@@ -579,6 +697,8 @@ export function HatchProvider({ children }: { children: ReactNode }) {
       status,
       hostError,
       refreshing,
+      agentsHydrated,
+      hiddenIds: prefs.hidden,
       turns,
       sphere,
       refresh,
@@ -588,10 +708,15 @@ export function HatchProvider({ children }: { children: ReactNode }) {
       prepareAttachment,
       startThread,
       archiveThread,
+      renameAgent,
+      setAgentPinned,
+      hideAgent,
+      unhideAgent,
+      resolveAgent,
       messagesFor,
       phaseFor,
     }),
-    [actOnEmailDraft, agents, decide, files, hostError, messagesFor, phaseFor, prepareAttachment, refresh, refreshing, send, sphere, archiveThread, startThread, status, threads, turns],
+    [actOnEmailDraft, agents, agentsHydrated, decide, files, hideAgent, hostError, messagesFor, phaseFor, prefs.hidden, prepareAttachment, refresh, refreshing, renameAgent, resolveAgent, send, setAgentPinned, sphere, archiveThread, startThread, status, threads, turns, unhideAgent],
   );
 
   return <HatchContext.Provider value={value}>{children}</HatchContext.Provider>;
