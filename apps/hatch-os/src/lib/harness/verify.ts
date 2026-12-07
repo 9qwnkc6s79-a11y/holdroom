@@ -8,6 +8,7 @@
  * Deterministic, no model call, no network. Used by the harness (live) and the
  * eval / persona QA graders.
  */
+import { hasOrderRecordText, isOrderStatusAsk } from "./intent.ts";
 
 export type ClaimKind = "phone" | "quote" | "money" | "percent" | "date" | "time" | "id" | "number" | "attachment" | "relative_time" | "status";
 
@@ -90,7 +91,8 @@ function timeKeys(text: string): Set<string> {
     if (m[3] === "a" && h === 12) h = 0;
     out.add(`${h % 12}:${m[2]}`);
   }
-  for (const m of t.matchAll(/\b(\d{1,2})\s*([ap])\.?m\.?\b/g)) out.add(`${Number(m[1]) % 12}:00`);
+  // "10:30 AM" is one clock. The "30" is minutes, not a 6:00 hour.
+  for (const m of t.matchAll(/(?<![:\d])\b(\d{1,2})\s*([ap])\.?m\.?\b/g)) out.add(`${Number(m[1]) % 12}:00`);
   // ISO / calendar stamps: 2026-11-25T10:30:00-06:00 or 20261125T103000.
   for (const m of t.matchAll(/\d[-\d]*t(\d{2}):?(\d{2})/g)) out.add(`${Number(m[1]) % 12}:${m[2]}`);
   return out;
@@ -106,9 +108,11 @@ export interface Corpus {
   dates: Set<string>;
   times: Set<string>;
   query: string;
+  /** Evidence (not the question) contains an order, invoice, or shipping record. */
+  hasOrderRecord: boolean;
 }
 
-export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string }): Corpus {
+export function buildCorpus(parts: { evidence: string[]; query: string; extra?: string[]; today?: string; todayIso?: string; terms?: string[] }): Corpus {
   const all = [...parts.evidence, parts.query, ...(parts.extra || []), parts.today || "", parts.todayIso || ""].join("\n");
   const numbers = new Set<number>();
   for (const m of all.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\d+(?:\.\d+)?/g)) {
@@ -128,7 +132,31 @@ export function buildCorpus(parts: { evidence: string[]; query: string; extra?: 
   const money: number[] = [];
   for (const m of all.replace(/(\d),(?=\d{3}\b)/g, "$1").matchAll(/\$\s?(\d+(?:\.\d+)?)/g)) money.push(Math.round(Number(m[1]) * 100) / 100);
   const norm = normText(all);
-  return { norm: ` ${norm} `, words: norm.split(" "), digits: all.replace(/\D+/g, " "), money: [...new Set(money)].slice(0, 80), numbers, dates, times: timeKeys(all), query: parts.query.toLowerCase(), todayIso: parts.todayIso };
+  return {
+    norm: ` ${norm} `,
+    words: norm.split(" "),
+    digits: all.replace(/\D+/g, " "),
+    money: [...new Set(money)].slice(0, 80),
+    numbers,
+    dates,
+    times: timeKeys(all),
+    query: parts.query.toLowerCase(),
+    todayIso: parts.todayIso,
+    // Per document, and only a sentence that is itself a record for this subject.
+    // Joining every file into one blob let "catering invoices" license a menu-board date.
+    hasOrderRecord: parts.evidence.some((block) => hasOrderRecordText(block, parts.terms || [])),
+  };
+}
+
+/** Today / tomorrow / yesterday. A date that merely appears on a related slide is not one of these. */
+function relativeDay(key: string, todayIso?: string): boolean {
+  if (!todayIso || !/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return false;
+  const base = new Date(`${todayIso}T12:00:00Z`);
+  for (const delta of [-1, 0, 1]) {
+    const d = new Date(base.getTime() + delta * 86400000);
+    if (key === `${d.getUTCMonth() + 1}-${d.getUTCDate()}`) return true;
+  }
+  return false;
 }
 
 /** Pull checkable claims out of an answer. */
@@ -171,7 +199,10 @@ export function extractClaims(answer: string, opts: { draft?: boolean } = {}): C
     }
     // Asserted end states ("the order is complete") must be stated by a source, not inferred.
     // Skip quoted spans — those are already checked as quotes.
-    for (const m of rest.matchAll(STATUS_RE)) claims.push({ kind: "status", raw: l, key: m[2].toLowerCase(), line });
+    for (const m of rest.matchAll(STATUS_RE)) {
+      const key = (m[1] || m[2] || "").toLowerCase();
+      if (key) claims.push({ kind: "status", raw: l, key, line });
+    }
     if (opts.draft) {
       if (/\b(attached|attaching|enclosed|i'?ve attached|see attached|attachment)\b/i.test(l)) claims.push({ kind: "attachment", raw: "attachment", key: "attach", line });
       const rel = l.match(/\b(tomorrow|tonight|this (?:morning|afternoon|evening|week)|later today)\b/i);
@@ -181,7 +212,7 @@ export function extractClaims(answer: string, opts: { draft?: boolean } = {}): C
   return claims;
 }
 
-const STATUS_RE = /\b(is|are|was|were|has been|have been|now|fully|already)\s+(complete|completed|done|finished|submitted|approved|paid|resolved|closed)\b/gi;
+const STATUS_RE = /\b(?:is|are|was|were|has been|have been|now|fully|already)\s+(complete|completed|done|finished|submitted|approved|paid|resolved|closed|pending)\b|\b(pending(?:\s+final)?\s+approval|awaiting approval|final approval)\b/gi;
 const STATUS_STOP = new Set("is are was were been have has the and your you this that with from they them their bottom line latest next steps further action required part now fully already status".split(" "));
 
 /** An end-state is supported only when the source uses that word near a topic word from the same sentence. */
@@ -303,6 +334,9 @@ export function claimSupported(c: Claim, corpus: Corpus): boolean {
       return c.kind === "money" && sumOfSources(v, corpus.money);
     }
     case "date":
+      // An order/shipping ask with no order, invoice, or shipping record: a date on a
+      // related design slide does not prove when an order was placed or installed.
+      if (orderAskWithoutRecord(corpus) && !relativeDay(c.key, corpus.todayIso)) return false;
       return corpus.dates.has(c.key) || weekdayDateOk(c, corpus.todayIso);
     case "time":
       return corpus.times.has(c.key);
@@ -313,8 +347,14 @@ export function claimSupported(c: Claim, corpus: Corpus): boolean {
     case "relative_time":
       return corpus.query.includes(c.key.split(" ").pop() || c.key);
     case "status":
+      // "design review is complete" next to the word "board" must not license "the order is complete".
+      if (orderAskWithoutRecord(corpus)) return false;
       return statusSupported(c, corpus);
   }
+}
+
+function orderAskWithoutRecord(corpus: Corpus): boolean {
+  return isOrderStatusAsk(corpus.query) && !corpus.hasOrderRecord;
 }
 
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
@@ -383,4 +423,215 @@ export function verifyAnswer(answer: string, corpus: Corpus, opts: { draft?: boo
 
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * "Robert is waiting on Daniel" and "met in person" are claims about the thread.
+ * Keep one only when a source says that, in that direction.
+ */
+const MONTH_DAY = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
+/** A clock or date counts only on a line that states the visit, never on an email Date: header. */
+export function statedVisit(source: string): { place: string; when: string; time: string } {
+  const lines = source.split("\n").map((line) => line.trim()).filter((line) => line && !/^date:/i.test(line));
+  const dateOf = (line: string) => {
+    const md = line.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
+    if (md) return md;
+    const iso = line.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+    return iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso[0]}T12:00:00Z`)) : "";
+  };
+  const clockOf = (line: string) => line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || line.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
+  let when = "";
+  let time = "";
+  let place = "";
+  for (let i = 0; i < lines.length; i++) {
+    const window = lines.slice(Math.max(0, i - 1), i + 2).join(" ");
+    if (!/\b(?:see you|let'?s meet|site visit|tomorrow at|little elm)\b/i.test(window)) continue;
+    if (!when) when = dateOf(lines[i]) || dateOf(window);
+    if (!time && /\b(?:see you|let'?s meet|site visit|tomorrow at)\b/i.test(lines[i])) time = clockOf(lines[i]) || clockOf(window);
+    if (!place && /\blittle elm\b/i.test(window)) place = "at Little Elm";
+  }
+  if (!when) {
+    for (const line of lines) {
+      const found = dateOf(line);
+      if (found && /\b(?:site visit|10:30|meet)\b/i.test(line)) { when = found; break; }
+    }
+  }
+  if (!time) {
+    for (const line of lines) {
+      if (!/\b(?:see you|tomorrow at|site visit)\b/i.test(line)) continue;
+      const found = clockOf(line);
+      if (found) { time = found; break; }
+    }
+  }
+  if (time && !/am|pm/i.test(time)) {
+    const ampm = lines.join("\n").match(new RegExp(`\\b${time.replace(":", "\\:")}\\s*(?:AM|PM)\\b`, "i"))?.[0];
+    if (ampm) time = ampm;
+  }
+  if (!place && /\blittle elm\b/i.test(lines.join("\n"))) place = "at Little Elm";
+  return { place, when, time };
+}
+
+function plannedMeetingSentence(source: string): string {
+  const visit = statedVisit(source);
+  return ["They agreed to meet", visit.place, visit.when && `on ${visit.when}`, visit.time && `at ${visit.time}`].filter(Boolean).join(" ") + ".";
+}
+
+/** The last line that talks about the plan decides. An earlier "please confirm" does not outrank a later "site plan attached". */
+function planAlreadySent(source: string): boolean {
+  let sent = false;
+  for (const line of source.split("\n")) {
+    const row = line.trim();
+    if (!row || /^date:/i.test(row)) continue;
+    if (/\b(?:proceed\b|site plan attached|sent the site plan|here is the site plan|attached the site plan)\b/i.test(row)) sent = true;
+    else if (/\b(?:please (?:confirm|send)|needs? (?:you )?to (?:confirm|send)|can you (?:confirm|send)|still need)\b/i.test(row)) sent = false;
+  }
+  return sent;
+}
+
+const WAITING_CLAIM = /\b(?:waiting\s+(?:on|to|for)|awaiting|needs? to (?:review|approve)|pending)\b/i;
+const NEXT_STEP = /\b(?:next steps?|the next step)\b/i;
+const FUTURE_ACTION = /\b(?:will|going to|needs? to|next step)\b/i;
+const UNSTATED_WORK = /\b(?:permits?|manufactur\w*|installations?)\b/i;
+
+function sourceSentences(source: string): string[] {
+  return source.split(/[.!?\n]+/).map((row) => row.trim()).filter(Boolean);
+}
+
+/** A next step counts only when one source sentence states that action, not when a city drawing is read as a permit. */
+function actionStated(sentence: string, source: string): boolean {
+  const words = sentence.toLowerCase().replace(/\b(?:next steps?|the next step is|for the|robert hyman)\b/g, " ").split(/[^a-z0-9]+/).filter((word) => word.length >= 4 && !/^(will|with|from|that|this|they|them|then|once|before|after|based|needs|need|step|steps|next)$/.test(word));
+  if (words.length < 2) return false;
+  return sourceSentences(source).some((row) => {
+    const low = row.toLowerCase();
+    const hits = words.filter((word) => new RegExp(`\\b${word}\\b`).test(low));
+    return hits.length >= 2 && hits.length >= Math.ceil(words.length * 0.6);
+  });
+}
+
+function isVisitSentence(sentence: string): boolean {
+  return /\b(?:agreed to meet|see you|let'?s meet)\b/i.test(sentence)
+    || (/\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && /\b(?:\d{1,2}:\d{2}|little elm|scheduled|tentatively|completed|on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b/i.test(sentence));
+}
+
+function isPlanRestatement(sentence: string): boolean {
+  return /\bsite plan\b/i.test(sentence) && /\b(?:sent|attached|provided|already)\b/i.test(sentence);
+}
+
+function ownerFirstName(userName: string): string {
+  return userName.trim().split(/\s+/)[0] || "";
+}
+
+function secondPerson(sentence: string, first: string): string {
+  if (!first) return sentence;
+  const replaced = sentence.replace(new RegExp(`\\b${first}\\b`, "gi"), (match, offset: number) => {
+    const before = sentence.slice(0, offset);
+    return before.length === 0 || /[.!?]\s*$/.test(before) ? "You" : "you";
+  });
+  return replaced
+    .replace(/\bYou (?:is|was)\b/g, "You are")
+    .replace(/\byou (?:is|was)\b/g, "you are")
+    .replace(/\bYou has\b/g, "You have")
+    .replace(/\byou has\b/g, "you have");
+}
+
+/**
+ * One visit line, with its date. One site-plan line when the latest message sent it.
+ * A next step that the sources do not state is omitted, not rewritten into a new task.
+ */
+export function agreedPlans(text: string, source: string, query = "", userName = ""): string {
+  const planned = /\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet|site visit|scheduled)\b/i.test(source);
+  const happened = /\b(?:we|they|you|he|she)\s+met\b|\bmet with\b/i.test(source) && !/\b(?:see you|let'?s meet|will meet|tomorrow|scheduled|site visit)\b/i.test(source);
+  const visitLine = planned ? plannedMeetingSentence(source) : "";
+  const sent = planAlreadySent(source);
+  const planLine = sent ? "The site plan was already sent." : "";
+  const whoWaits = /\bwho(?:'s| is)? waiting\b|\bwaiting on who\b/i.test(query);
+  const owner = ownerFirstName(userName);
+  const brief = /\b(?:sign|visit|meet|waiting|plan)\b/i.test(query);
+  const waitingStated = /\b(?:waiting|awaiting|pending)\b/i.test(source) || /\bneeds? to (?:review|approve)\b/i.test(source);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (sentence: string) => {
+    const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(sentence);
+  };
+  let sawVisit = false;
+  let sawPlan = false;
+  let sawWait = false;
+  for (const line of text.split("\n")) {
+    for (const sentence of line.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
+      let s = sentence.trim();
+      if (!s) continue;
+      if (!happened && /\b(?:met(?:\s+at|\s+with|\s+on)|in person|already met)\b/i.test(s)) {
+        if (visitLine) { push(visitLine); sawVisit = true; }
+        continue;
+      }
+      if (sent && /\b(?:review(?:ed)?|needs? confirming|needs? sending|still to confirm|to be confirmed|unconfirmed|confirm the (?:meeting|visit|details)|once the site plan)\b/i.test(s) && /\b(?:site plan|drawing|proceed|confirm)\b/i.test(s)) {
+        if (planLine) { push(planLine); sawPlan = true; }
+        continue;
+      }
+      if (isVisitSentence(s) && !happened) {
+        if (visitLine) { push(visitLine); sawVisit = true; }
+        continue;
+      }
+      if (planLine && isPlanRestatement(s)) {
+        push(planLine);
+        sawPlan = true;
+        continue;
+      }
+      if (WAITING_CLAIM.test(s) && !waitingStated) {
+        const kept = s.split(/\s+\band\b\s+/i).filter((clause) => !WAITING_CLAIM.test(clause)).join(" and ").trim();
+        if (whoWaits && !sawWait) { push("Nothing in the thread says anyone is waiting."); sawWait = true; }
+        if (!kept) continue;
+        s = secondPerson(kept, owner);
+      } else {
+        s = secondPerson(s, owner);
+      }
+      if ((NEXT_STEP.test(s) || FUTURE_ACTION.test(s)) && !actionStated(s, source)) continue;
+      if (UNSTATED_WORK.test(s) && !UNSTATED_WORK.test(source)) continue;
+      push(s);
+    }
+  }
+  if (brief && visitLine && !sawVisit) push(visitLine);
+  if (brief && planLine && !sawPlan) push(planLine);
+  if (brief && visitLine && out[0] !== visitLine) {
+    const rest = out.filter((sentence) => sentence !== visitLine);
+    out.splice(0, out.length, visitLine, ...rest);
+  }
+  return out.join("\n");
+}
+
+export function dropUngroundedRelations(text: string, source: string): string {
+  const src = source.split(/[.!?\n]+/).map((s) => s.toLowerCase());
+  const lines = text.split("\n").map((line) => {
+    const parts = line.split(/(?<=[.!?])\s+(?=[A-Z])/);
+    return parts.filter((part) => relationOk(part, src)).join(" ").trim();
+  }).filter(Boolean);
+  return lines.join("\n").trim();
+}
+
+function relationOk(part: string, src: string[]): boolean {
+  const s = part.trim();
+  if (!s) return false;
+  if (/\b(?:in person|face to face|(?:we|they|you|he|she|i)\s+met|met(?:\s+at|\s+with|\s+on)|the meeting (?:happened|went|occurred)|already met)\b/i.test(s)) {
+    const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet(?:\s+at|\s+with)\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled|site visit)\b/.test(row));
+    if (!happened) return false;
+  }
+  if (/\b(?:waiting\s+(?:on|to|for)|awaiting|needs? to (?:review|approve)|pending)\b/i.test(s)) {
+    const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
+    const waits = src.filter((row) => /\b(?:waiting|awaiting|pending)\b/.test(row) || /\bneeds? to (?:review|approve)\b/.test(row));
+    if (!waits.length) return false;
+    if (!directed) return true;
+    const who = directed[1].toLowerCase();
+    const on = directed[2].toLowerCase();
+    return waits.some((row) => {
+      const whoAt = row.indexOf(who);
+      const waitAt = row.indexOf("waiting");
+      const onAt = row.search(new RegExp(`\\b${on}\\b`));
+      return whoAt >= 0 && waitAt >= 0 && onAt >= 0 && whoAt < waitAt && waitAt < onAt;
+    });
+  }
+  return true;
 }

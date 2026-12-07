@@ -73,7 +73,7 @@ export async function POST(req: Request) {
   }).catch(() => null);
   if (routine) return Response.json(routine, { headers: ethicsHeaders });
 
-  if (!demoModeEnabled() && !auth.session.appReview && liveRunpodReady()) {
+  if (process.env.HATCH_ROUTE_REPLAY === "1" || (!demoModeEnabled() && !auth.session.appReview && liveRunpodReady())) {
     try {
       if (harnessHandles({ attachments: body?.attachments })) {
         const result = await startHarnessTurn({

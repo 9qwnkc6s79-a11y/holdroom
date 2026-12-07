@@ -9,6 +9,8 @@ export interface PersonaTurn {
   forbid?: string[];
   /** Regex the answer must match to prove it stayed on the earlier thread (follow-ups). */
   anchor?: string;
+  /** Regex the draft card's To address must match. A blank or wrong recipient fails the turn. */
+  draftTo?: string;
   /** Seconds before the turn counts as slow. Defaults by kind. */
   maxSeconds?: number;
 }

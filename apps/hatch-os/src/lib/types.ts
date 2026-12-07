@@ -102,6 +102,12 @@ export interface EmailDraftCard {
   gmailDraftId?: string;
   sentMessageId?: string;
   statusNote?: string;
+  /** Preview-only. Which threads were considered, which one was chosen, and which sentences were dropped. */
+  debug?: {
+    candidates: { id: string; title: string; score: number; shallow: boolean; bulk: boolean; hasAddress: boolean; cited: boolean; correspondent: "direct" | "mixed" | "third" | "none" }[];
+    chosenId?: string;
+    drops: string[];
+  };
 }
 
 export interface TurnAnchor {

@@ -15,7 +15,7 @@ test("sloppy status ask becomes a multi-source status brief with expanded querie
   const intent = analyzeIntent("get up to speed on the monument sign for boundaries little elm", { memory: FIXTURE_MEMORY, connected: google });
   assert.equal(intent.kind, "status_brief");
   assert.equal(intent.needsTools, true);
-  assert.deepEqual(intent.sources, ["mail", "files", "library"]);
+  assert.deepEqual(intent.sources, ["mail", "files", "library", "calendar"]);
   assert.ok(intent.queries[0].includes('"monument sign"'));
   assert.ok(intent.queries.some((q) => !/little|elm/.test(q)), "has a topic-only fallback");
 });
@@ -240,7 +240,7 @@ test("email_draft tool call and plain-text fallback produce an editable EmailDra
   assert.equal(s2.phase, "done");
   assert.equal(s2.answer, "");
   assert.equal(s2.emailDraft?.to, "robert@lnssigns.test");
-  assert.match(s2.emailDraft?.body || "", /Checking in on Monday/);
+  assert.match(s2.emailDraft?.body || "", /following up on the monument sign/i);
   assert.ok(!/Would you like me to send/i.test(s2.emailDraft?.body || ""));
 });
 

@@ -1,0 +1,32 @@
+{
+  "source": "live-shapes-2026-12-06.json structural excerpt used by the unit test. No message bodies.",
+  "robertThreads": [
+    {
+      "gmailThreadId": "192c48a0bc68177a",
+      "subject": "Re: Agreement For Signage Attached",
+      "date": "2024-10-25",
+      "note": "Older Prosper/Celina agreement. Must not win a Little Elm monument quote reply."
+    },
+    {
+      "gmailThreadId": "1a20de84a50e3ce0",
+      "subject": "Quote For Monument Sign-Little Elm",
+      "date": "2025-11-25",
+      "address": "robert@lnssigns.com"
+    },
+    {
+      "gmailThreadId": "19f25b53e43bdcc1",
+      "subject": "Re: 10 Days Out from the Show... Texas Restaurant Industry Update",
+      "date": "2026-12-04",
+      "bulk": true,
+      "inReplyTo": "<campaign@mail.mcsv.net>"
+    }
+  ],
+  "openTotal": "2500.20",
+  "openInvoices": [
+    { "id": "1922", "amount": "753.75", "store": "Prosper" },
+    { "id": "1923", "amount": "514.20", "store": "Little Elm" },
+    { "id": "1939", "amount": "560.25", "store": "Prosper" },
+    { "id": "1940", "amount": "672.00", "store": "Little Elm" }
+  ],
+  "squareHtml": "<div>Tacos y Rocky Invoice - Prosper 11/23/2026</div><p>Boundaries Coffee - Prosper</p><p>You have an invoice waiting (#1922)</p><p>Overdue since November 25, 2026</p><table><tr><td>45</td><td>62.08</td></tr><tr><td>Harrison #19413</td><td>Total $4,562.08</td></tr></table><p>Total Due</p><p>$753.75</p>"
+}

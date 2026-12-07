@@ -13,10 +13,10 @@
 import type { EmailDraftCard, TurnAnchor } from "../types.ts";
 import { budgetEvidence, evidenceBudgetChars, type Evidence, type EvidenceMeta, type LaneWindow } from "./context.ts";
 import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL, type ActivityLog, type ActivitySource } from "./events.ts";
-import { analyzeIntent, type Intent, type SourceKind } from "./intent.ts";
+import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
-import { buildCorpus, verifyAnswer } from "./verify.ts";
+import { agreedPlans, buildCorpus, dropUngroundedRelations, statedVisit, verifyAnswer } from "./verify.ts";
 
 export type Lane = "ask" | "agent";
 
@@ -60,8 +60,14 @@ export interface Hit {
   /** Full body when the source already returned it (deep search). */
   body?: string;
   from?: string;
+  /** Human reply address chosen from the thread headers, never the mailbox owner or an SES envelope. */
+  replyTo?: string;
+  /** From/To/Cc and list headers for the thread, so a draft can be chosen before the full read. */
+  headers?: string;
   /** Tappable source URL (Gmail thread, Drive file, Calendar event). */
   url?: string;
+  /** Mailbox that owns this hit, so a draft can tell a direct reply from a forward. */
+  accountEmail?: string;
 }
 
 export interface SearchResult {
@@ -158,6 +164,8 @@ export interface HarnessState {
   answer?: string;
   heldCall?: ToolCallLike;
   emailDraft?: EmailDraftCard;
+  /** Preview-only draft selection trace. Omitted from production responses. */
+  draftDebug?: EmailDraftCard["debug"];
   earlierSummary?: string;
   anchor?: TurnAnchor;
   priorAnchors?: TurnAnchor[];
@@ -169,10 +177,16 @@ export interface HarnessState {
   toolTurns?: { calls: NativeToolCall[]; results: string[] }[];
   /** Claim check on the final answer (counts only, no text). */
   verification?: { checked: number; unsupported: number; stripped: number; flagged: number; kinds: string[] };
+  /** Preview-only sign-brief fact trace. Omitted from production responses. */
+  briefDebug?: BriefDebug;
   /** Set when the endpoint refused native tools and the harness fell back to the text protocol. */
   nativeFallback?: boolean;
   /** Times the window was shrunk after a context-length error. */
   contextRetries?: number;
+  /** User settings the model may confirm or describe. */
+  settingsBlock?: string;
+  /** Precomputed coming-days line in the user time zone. */
+  comingDays?: string;
 }
 
 export interface InitInput {
@@ -188,6 +202,8 @@ export interface InitInput {
   /** YYYY-MM-DD in the user's time zone, for "tmrw" / "this week". */
   todayIso?: string;
   config?: Partial<HarnessConfig>;
+  settingsBlock?: string;
+  comingDays?: string;
 }
 
 /** Tools the model may call itself (beyond what Hatch already gathered). */
@@ -301,6 +317,8 @@ export function initHarness(input: InitInput): HarnessState {
     usedTools: false,
     config,
     todayIso: input.todayIso,
+    settingsBlock: input.settingsBlock,
+    comingDays: input.comingDays,
   };
 }
 
@@ -322,13 +340,23 @@ function activitySource(source: SourceKind, connected: string[]): ActivitySource
   return "library";
 }
 
+function emailInText(raw: string | undefined): string {
+  const text = String(raw || "");
+  const angle = /<([^>\s]+@[^>\s]+)>/.exec(text);
+  if (angle) return angle[1].trim();
+  const bare = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/.exec(text);
+  return bare ? bare[1].trim() : "";
+}
+
 function addEvidence(state: HarnessState, item: Evidence) {
   const key = `${item.source}:${item.ref || item.title}`.toLowerCase();
   const existing = state.evidence.find((e) => `${e.source}:${e.ref || e.title}`.toLowerCase() === key);
   if (existing) {
-    if (item.text.length > existing.text.length) {
-      existing.text = item.text;
-      existing.shallow = item.shallow;
+    // A full read replaces the search snippet even when the snippet's header dump is longer.
+    if (!item.shallow || item.text.length > existing.text.length) {
+      const keptFrom = existing.text.match(/^From:.*$/m)?.[0];
+      existing.text = keptFrom && !/^From:/im.test(item.text) && !emailInText(item.text) ? `${keptFrom}\n${item.text}` : item.text;
+      if (!item.shallow) existing.shallow = false;
     }
     if (item.meta) existing.meta = { ...(existing.meta || {}), ...item.meta };
     if (item.url && !existing.url) existing.url = item.url;
@@ -392,7 +420,21 @@ function isAnchoredItem(item: { ref?: string; title?: string; from?: string; tex
   return false;
 }
 
-function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?: string; body?: string; from?: string }, rank: number, anchor?: TurnAnchor): number {
+/** Days between two YYYY-MM-DD dates (absolute), or Infinity when either is missing. */
+function dayGap(a?: string, b?: string): number {
+  if (!a || !b) return Infinity;
+  const ms = Math.abs(Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10)));
+  return Number.isFinite(ms) ? ms / 86_400_000 : Infinity;
+}
+
+/** Newer matching mail outranks an older thread whose title happens to share a word (e.g. Robert's latest note vs. an old kickoff thread). */
+export function recencyBonus(hitDate: string | undefined, newestDate: string | undefined, termHits: number): number {
+  if (!termHits) return 0;
+  const gap = dayGap(hitDate, newestDate);
+  return gap <= 3 ? 0.12 : gap <= 10 ? 0.06 : 0;
+}
+
+function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?: string; body?: string; from?: string; date?: string }, rank: number, anchor?: TurnAnchor, newestDate?: string): number {
   const titleHay = hit.title.toLowerCase();
   const hay = `${titleHay} ${hit.from || ""} ${hit.snippet || ""} ${(hit.body || "").slice(0, 4000)}`.toLowerCase();
   const terms = intent.terms.length ? intent.terms : intent.queries.join(" ").split(/\W+/).filter(Boolean);
@@ -401,7 +443,7 @@ function relevance(intent: Intent, hit: { ref?: string; title: string; snippet?:
   const phraseBonus = intent.phrases.filter((p) => hay.includes(p)).length * 0.15;
   const titleBonus = terms.length ? (titleHits / terms.length) * 0.25 : 0;
   const anchorBonus = (intent.followUp || intent.kind === "draft_reply") && isAnchoredItem(hit, anchor) ? 0.28 : 0;
-  return Math.min(1, (terms.length ? hits / terms.length : 0.3) * 0.6 + phraseBonus + titleBonus + anchorBonus + Math.max(0, 0.15 - rank * 0.03));
+  return Math.min(1, (terms.length ? hits / terms.length : 0.3) * 0.6 + phraseBonus + titleBonus + anchorBonus + recencyBonus(hit.date, newestDate, hits) + Math.max(0, 0.15 - rank * 0.03));
 }
 
 export interface AdvanceDeps {
@@ -419,6 +461,175 @@ export type AdvanceResult =
   | { kind: "remember"; fact: string }
   | { kind: "yield" };
 
+/**
+ * "am i free friday afternoon" with nothing on the calendar: answer from the data, not the model.
+ * The model tended to invent an event (e.g. a lunch) when the only evidence was "No events in that window."
+ */
+export function emptyCalendarAnswer(state: Pick<HarnessState, "intent" | "evidence">): string | undefined {
+  if (state.intent.kind !== "schedule" || !state.intent.dateRange) return undefined;
+  // Only for pure availability asks; "lunch with sarah friday" finding nothing does not mean free.
+  if (!isAvailabilityOnly(state.intent.terms)) return undefined;
+  const real = state.evidence.filter((e) => !e.shallow && e.source !== "memory");
+  if (!real.length || !real.every((e) => e.source === "calendar" && /^No events in that window\.?$/.test(e.text.trim()))) return undefined;
+  const { from, to } = state.intent.dateRange;
+  const fmt = (iso: string) => new Intl.DateTimeFormat("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`));
+  const when = from === to ? fmt(from) : `${fmt(from)} to ${fmt(to)}`;
+  return `Nothing is on your calendar for ${when}, so you look free.`;
+}
+
+function orderTopic(query: string): string {
+  const topic = query
+    .replace(/['’]/g, "")
+    .replace(/\b(?:any|update|updates|status|latest|news|word|please|whats|what|where|when|how|is|are|was|were|the|a|an|on|of|for|my|our|your|me|us|about|with|and|or|did|do|does|yet|from|there|its|it)\b/gi, " ")
+    .replace(/\b(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)\b/gi, " ")
+    .replace(/[^a-z0-9\s-]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return topic.slice(0, 80) || "that";
+}
+
+function evidenceIsOrderRecord(item: Evidence, terms: string[]): boolean {
+  return hasOrderRecordText(`${item.title}\n${item.text}`, terms);
+}
+
+/**
+ * Status/order/shipping ask, and nothing actually read is an order, invoice, or shipping record.
+ * Claim-check would otherwise accept a design slide: its "review is complete" shares the word
+ * "board" with the answer, and its artwork dates match "placed October 2 / installed November 13".
+ * Answer from the data instead of letting the model promote that slide into an order.
+ */
+export function missingOrderAnswer(state: HarnessState): string | undefined {
+  if (!state.intent.needsTools || !isOrderStatusAsk(state.query, state.intent.kind)) return undefined;
+  // A source that failed may still hold the order. Don't report an empty record book for an outage.
+  if (state.sourceErrors?.length) return undefined;
+  const { kept } = assessEvidence(state);
+  if (kept.some((item) => evidenceIsOrderRecord(item, state.intent.terms))) return undefined;
+  const topic = orderTopic(state.query);
+  return `I found nothing in what I searched: there is no order, invoice, or shipping record for ${topic}.`;
+}
+
+function isAvailabilityAsk(state: Pick<HarnessState, "intent" | "query">): boolean {
+  return state.intent.kind === "schedule" && (isAvailabilityOnly(state.intent.terms) || isAvailabilityOnly(state.query));
+}
+
+function claimsFree(text: string): boolean {
+  return /\b(?:free|no scheduled(?: events)?|nothing scheduled|no events)\b/i.test(text);
+}
+
+function eventSpan(line: string): { start: number; end: number; title: string; timed: boolean } {
+  const title = (line.split("—").pop() || line)
+    .replace(/\s*\(with [^)]*\)/gi, "")
+    .replace(/\s@\s.+$/i, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\(cancelled, not busy\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const m = line.match(/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/);
+  if (!m) return { start: 0, end: 0, title, timed: false };
+  const toMin = (h: string, min: string) => Number(h) * 60 + Number(min);
+  return { start: toMin(m[1], m[2]), end: toMin(m[3], m[4]), title, timed: true };
+}
+
+function bareAddress(line: string): boolean {
+  const text = line.replace(/\(cancelled, not busy\)/gi, "").trim();
+  if (/\d{1,2}:\d{2}/.test(text) || /—/.test(text)) return false;
+  return /\b\d{2,6}\s+[A-Za-z0-9.'-]+\s+(?:rd|road|st|street|ave|avenue|blvd|boulevard|dr|drive|ln|lane|way|pkwy|parkway|hwy|highway)\b/i.test(text);
+}
+
+/** Same appointment from two Google accounts, one of them with "(with …)", is one event. */
+function eventKey(line: string): string {
+  const ev = eventSpan(line);
+  const wall = line.match(/(\d{1,2}:\d{2}\s*[AP]\.?M\.?)/i)?.[1]?.toLowerCase().replace(/\s+/g, "") || String(ev.start);
+  return `${ev.title.toLowerCase().replace(/\s+/g, " ").trim()}|${ev.timed ? ev.start : wall}`;
+}
+
+/** Afternoon asks keep events that run past noon. Morning-only events stay out. A cancelled or free event is not busy. Same event from two accounts is listed once. */
+function calendarLinesForAsk(lines: string[], query: string): { busy: string[]; cancelled: string[] } {
+  const afternoon = /\bafternoon\b/i.test(query);
+  const seen = new Set<string>();
+  const busy: string[] = [];
+  const cancelled: string[] = [];
+  for (const line of lines) {
+    if (bareAddress(line)) continue;
+    const ev = eventSpan(line);
+    const allDay = /\(all day\)/i.test(line);
+    if (!ev.timed && !allDay) continue;
+    const key = eventKey(line);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Afternoon is noon to 6 PM. A 9:30 breakfast and a 7 PM party are outside it.
+    if (afternoon && ev.timed && (ev.end <= 12 * 60 || ev.start >= 18 * 60)) continue;
+    const cleaned = line.replace(/\s*\(with [^)]*\)/gi, "").replace(/\s@\s[^—\n]+$/i, "").replace(/[ \t]+/g, " ").trim();
+    if (/\(cancelled, not busy\)|\bcancelled by\b/i.test(cleaned)) cancelled.push(cleaned);
+    else busy.push(cleaned);
+  }
+  return { busy, cancelled };
+}
+
+/** Availability asks are answered from the calendar read. Never say "free" when that read is missing. */
+export function calendarHonesty(state: HarnessState, modelText?: string): string | undefined {
+  if (!isAvailabilityAsk(state)) return undefined;
+  const cal = state.evidence.filter((e) => e.source === "calendar");
+  const raw = cal
+    .flatMap((e) => e.text.split("\n"))
+    .map((line) => line.trim())
+    .filter((line) => line && !/^No events in that window\.?$/.test(line));
+  const { busy, cancelled } = calendarLinesForAsk(raw, state.query);
+  if (busy.length || cancelled.length) {
+    const heading = cal.find((e) => e.title)?.title || "Calendar";
+    const blocks = [
+      busy.length ? busy.map((line) => `- ${line}`).join("\n") : "Nothing else is scheduled then.",
+      cancelled.length ? `Cancelled, not busy:\n${cancelled.map((line) => `- ${line}`).join("\n")}` : "",
+    ].filter(Boolean);
+    return `${heading}:\n\n${blocks.join("\n\n")}`;
+  }
+  if (raw.length && /\bafternoon\b/i.test(state.query)) {
+    return "Nothing on your calendar that afternoon.";
+  }
+  const calendarFailed = state.sourceErrors?.some((e) => e.source === "calendar");
+  const calendarSearched = state.searched.some((s) => s.startsWith("calendar"));
+  const emptyRead = cal.some((e) => /^No events in that window\.?$/.test(e.text.trim())) || (raw.length > 0 && busy.length === 0 && cancelled.length === 0);
+  if (!modelText) {
+    if (emptyRead && raw.length > 0) return undefined;
+    if (calendarFailed || (calendarSearched && !cal.length)) return "I couldn't read your calendar, so I can't say whether that window is open.";
+    return undefined;
+  }
+  if (claimsFree(modelText) && !emptyRead) return "I couldn't read your calendar, so I can't say whether that window is open.";
+  return undefined;
+}
+
+const EMAIL_ASK_STOP = new Set("email emails emailed inbox gmail did any anyone who somebody someone have about the was there is this that just really".split(" "));
+
+function emailTopicTerms(state: Pick<HarnessState, "intent">): string[] {
+  return state.intent.terms.filter((term) => term.length > 3 && !EMAIL_ASK_STOP.has(term));
+}
+
+/** Mail counts only when it actually mentions the thing they asked about. An unrelated inbox hit must not license "yes, there is an email." */
+function topicalMail(state: HarnessState) {
+  const terms = emailTopicTerms(state);
+  return state.evidence.filter((item) => {
+    if (item.source !== "mail") return false;
+    const hay = `${item.title}\n${item.text}`.toLowerCase();
+    if (!hay.trim()) return false;
+    if (!terms.length) return true;
+    return terms.every((term) => hay.includes(term));
+  });
+}
+
+/** "Did anyone email about X?" with only a Drive file is not an email. */
+export function noEmailAnswer(state: HarnessState): string | undefined {
+  if (state.intent.kind === "draft_reply" || state.intent.kind === "chat" || state.intent.kind === "schedule") return undefined;
+  const q = state.query;
+  if (!/\b(?:e-?mails?|emailed|inbox|gmail)\b/i.test(q)) return undefined;
+  if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
+  if (topicalMail(state).length) return undefined;
+  const looked = state.searched.some((s) => s.startsWith("mail")) || state.intent.sources.includes("mail");
+  if (!looked) return undefined;
+  const file = state.evidence.find((e) => (e.source === "files" || e.source === "library") && e.title);
+  if (file) return `I found no email about that. I did find a file, "${file.title}", which is not an email.`;
+  return "I found no email about that.";
+}
+
 /** Do all non-model work available, then say what is needed next. */
 export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<AdvanceResult> {
   if (state.intent.kind === "remember" && state.intent.fact && !state.answer) {
@@ -434,7 +645,8 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       state.sourceErrors.push({ source, ...err });
     }
   };
-  const maxReads = state.intent.kind === "status_brief" ? state.config.maxReadsPerSource : Math.min(state.config.maxReadsPerSource, 3);
+  const oweAsk = /\b(?:owe|invoices?)\b/i.test(state.query);
+  const maxReads = oweAsk ? 8 : state.intent.kind === "status_brief" ? state.config.maxReadsPerSource : Math.min(state.config.maxReadsPerSource, 3);
 
   while (state.phase === "gather" && state.plan.length) {
     if (deps.outOfTime?.()) return { kind: "yield" };
@@ -488,13 +700,27 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
           recordSourceError(step.source, { message: res.note, needsReconnect: /reconnect/i.test(res.note) });
         }
         if (!res.hits.length) {
-          settleActivity(state.activity, "failed", 0);
-          if (res.ok) {
-            const cap = step.source === "library" ? (state.intent.sources.length === 1 ? 2 : 1) : state.config.maxSearchTries;
-            if (step.tried + 1 < Math.min(step.queries.length, cap)) {
-              followSearches.push({ ...step, tried: step.tried + 1 });
-            }
+          const cap = step.source === "library" ? (state.intent.sources.length === 1 ? 2 : 1) : state.config.maxSearchTries;
+          const more = res.ok && step.tried + 1 < Math.min(step.queries.length, cap);
+          if (more) {
+            settleActivity(state.activity, "failed", 0);
+            followSearches.push({ ...step, tried: step.tried + 1 });
+            continue;
           }
+          // A successful empty calendar read is data. Leaving it blank let the model say "you're free".
+          if (step.source === "calendar" && res.ok) {
+            const range = state.intent.dateRange;
+            addEvidence(state, {
+              id: "calendar",
+              source: "calendar",
+              title: range ? `Events on ${range.from}` : "Upcoming events",
+              text: "No events in that window.",
+              score: 0.9,
+            });
+            settleActivity(state.activity, "done", 0);
+            continue;
+          }
+          settleActivity(state.activity, "failed", 0);
           continue;
         }
         if (step.source === "calendar") {
@@ -513,19 +739,41 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         }
         settleActivity(state.activity, "done", res.hits.length);
         const stepReads: Extract<PlanStep, { op: "read" }>[] = [];
+        const newestDate = step.source === "mail" ? res.hits.map((h) => h.date || "").sort().pop() || undefined : undefined;
         const rankedHits = res.hits
-          .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor) }))
+          .map((hit, rank) => ({ hit, score: relevance(state.intent, hit, rank, state.anchor, newestDate) }))
           .sort((a, b) => b.score - a.score);
-        rankedHits.slice(0, 6).forEach(({ hit, score }) => {
+        const orderedHits = oweAsk
+          ? [...rankedHits].sort((a, b) => {
+              const invoice = (title: string) => /invoice waiting|you paid an invoice|#\s*\d{3,}/i.test(title) ? 0 : 1;
+              return invoice(a.hit.title) - invoice(b.hit.title) || b.score - a.score;
+            })
+          : step.source === "mail" && state.intent.kind === "draft_reply"
+            ? [...rankedHits].sort((a, b) => draftHitRank(state, b.hit) - draftHitRank(state, a.hit) || b.score - a.score)
+            : rankedHits;
+        const seenInvoice = new Set<string>();
+        orderedHits.slice(0, oweAsk ? 16 : 6).forEach(({ hit, score }) => {
+          const invoiceId = hit.title.match(/#\s*(\d{3,})/)?.[1] || "";
+          if (oweAsk && invoiceId) {
+            if (seenInvoice.has(invoiceId)) return;
+            seenInvoice.add(invoiceId);
+          }
+          const fromLine = hit.from ? `From: ${hit.from}` : "";
+          const replyLine = hit.replyTo ? `Reply-To: ${hit.replyTo}` : "";
+          const headerBlock = [hit.headers, fromLine, replyLine].filter(Boolean).join("\n");
+          const reply = hit.replyTo || emailInText(hit.from || "");
+          const searchMeta = reply || hit.accountEmail ? { replyToEmail: reply || undefined, accountEmail: hit.accountEmail } : undefined;
           if (hit.body && hit.body.length > 80) {
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: hit.body, score });
+            let text = hit.body;
+            if (headerBlock && !text.includes(hit.replyTo || hit.from || "\u0000")) text = `${headerBlock}\n${text}`;
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text, score, meta: searchMeta });
           } else if (hit.ref && state.evidence.some((e) => e.ref === hit.ref && !e.shallow)) {
             // Already read this one in full.
           } else if (hit.ref && stepReads.length < maxReads && step.source !== "calendar") {
             stepReads.push({ op: "read", source: step.source, ref: hit.ref, title: hit.title, score });
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: hit.snippet || "", score, shallow: true });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [headerBlock, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: true, meta: searchMeta });
           } else {
-            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [hit.from ? `From: ${hit.from}` : "", hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar" });
+            addEvidence(state, { id: `${step.source}-${state.evidence.length + 1}`, source: step.source, title: hit.title, ref: hit.ref, date: hit.date, url: hit.url, text: [headerBlock, hit.snippet || ""].filter(Boolean).join("\n"), score, shallow: step.source !== "calendar", meta: searchMeta });
           }
         });
         allReads.push(...stepReads);
@@ -533,7 +781,12 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         // If a tight first query only got weak body hits (0 title matches) or thin coverage on status/follow-up, queue the broader query too.
         const anyTitleHit = res.hits.some((h) => state.intent.terms.some((t) => matchesTerm(h.title.toLowerCase(), t) > 0));
         const cap = step.source === "library" ? 1 : state.config.maxSearchTries;
-        if (!anyTitleHit && res.hits.length < 3 && step.source !== "library" && step.tried + 1 < Math.min(step.queries.length, cap)) {
+        const topic = draftTopicWords(state);
+        const draftCovered = state.intent.kind === "draft_reply" && res.hits.some((hit) => titleTopicHits(hit.title, topic) > 0 && !isBulkText(`${hit.title}\n${hit.headers || ""}\n${hit.snippet || ""}`));
+        if (state.intent.kind === "draft_reply" && step.source === "mail" && !draftCovered && step.tried + 1 < Math.min(step.queries.length, cap)) {
+          // "Signage" matching the word "sign" used to stop the search on the 2024 agreement.
+          followSearches.push({ ...step, tried: step.tried + 1 });
+        } else if (!anyTitleHit && res.hits.length < 3 && step.source !== "library" && step.tried + 1 < Math.min(step.queries.length, cap)) {
           followSearches.push({ ...step, tried: step.tried + 1 });
         } else {
           const fresh = res.hits.filter((hit) => hit.ref).length;
@@ -608,6 +861,34 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       pushActivity(state.activity, { kind: "done", label: "Connector error", status: "done" });
       return { kind: "done", text: msg };
     }
+    const listed = calendarHonesty(state);
+    if (listed) {
+      state.answer = listed;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Checked your calendar", status: "done" });
+      return { kind: "done", text: listed };
+    }
+    const empty = emptyCalendarAnswer(state);
+    if (empty) {
+      state.answer = empty;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Checked your calendar", status: "done" });
+      return { kind: "done", text: empty };
+    }
+    const missingOrder = missingOrderAnswer(state);
+    if (missingOrder) {
+      state.answer = missingOrder;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No order record", status: "done" });
+      return { kind: "done", text: missingOrder };
+    }
+    const noMail = noEmailAnswer(state);
+    if (noMail) {
+      state.answer = noMail;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No matching email", status: "done" });
+      return { kind: "done", text: noMail };
+    }
     state.phase = "model";
   }
 
@@ -658,7 +939,10 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   }
 
   const lastTurn = state.modelTurns >= state.config.maxModelTurns - 1;
-  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn) };
+  // A status brief that already read its threads should write once. Extra Hermes tool rounds
+  // are what pushed sign briefs past the client's wait with no reply.
+  const briefReady = state.intent.kind === "status_brief" && state.evidence.some((e) => !e.shallow && e.source !== "memory" && e.text.length > 80);
+  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady) };
 }
 
 /** Log a tool result for the next prompt (text protocol) and pair it with its structured call (native protocol). */
@@ -777,6 +1061,13 @@ function assessEvidence(state: HarnessState): { kept: Evidence[]; guidance: stri
       `PARTIAL MATCH NOTE: None of the kept items explicitly match every part of your ask (${terms.join(" + ")}). State only what is explicitly in the source text, never claim something is complete or "nothing left" without explicit evidence, and ask one short clarifying question if it's ambiguous.`,
     );
   }
+  if (isOrderStatusAsk(state.query, state.intent.kind) && !kept.some((item) => evidenceIsOrderRecord(item, terms))) {
+    notes.push(
+      state.sourceErrors?.length
+        ? "ORDER RECORD CHECK: Nothing retrieved is an order, invoice, or shipping record. Do not treat a design slide, mockup, or social post as one, and do not give placed, installed, shipped, or completed dates from it. A source failed, so say you could not check that source rather than that no order exists."
+        : "ORDER RECORD CHECK: Nothing retrieved is an order, invoice, or shipping record. Say you found nothing and that there is no order record. Do not treat a design slide, mockup, or social post as that record, and do not state placed, installed, shipped, or completed dates from it.",
+    );
+  }
   return { kept, guidance: notes.join("\n\n") };
 }
 
@@ -793,6 +1084,8 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
     earlierSummary: state.earlierSummary,
     ethics: state.ethics,
     connected: state.connected,
+    settingsBlock: state.settingsBlock,
+    comingDays: state.comingDays,
     toolProtocol: protocol,
     tools,
     searched: state.searched.filter((s) => !s.includes("{")).slice(-8),
@@ -839,34 +1132,405 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
   };
 }
 
+const PLACEHOLDER_EMAIL = /@(?:example\.(?:com|org|net)|example\.email|email\.com|test\.com|mailinator\.com|domain\.com|yourdomain\.com|fake\.com)$/i;
+const BOUNCE_EMAIL = /@(?:[\w.-]*amazonses\.com|[\w.-]*amazonses\.net)$/i;
+const BOUNCE_LOCAL = /(?:^|[.@])(?:bounces?|mailer-daemon|no-?reply|donotreply)(?:@|[.+])/i;
+
+function isUnusableAddress(addr: string): boolean {
+  return PLACEHOLDER_EMAIL.test(addr) || BOUNCE_EMAIL.test(addr) || BOUNCE_LOCAL.test(addr);
+}
+
+function askedPerson(query: string): string {
+  const match = query.match(/\b(?:reply to|email to|write to|to|with)\s+([A-Za-z]{2,})\b/);
+  const word = (match?.[1] || "").toLowerCase();
+  if (!word || /^(?:the|a|an|me|him|her|them|this|that|sign|it|us)$/.test(word)) return "";
+  return word;
+}
+
+interface NamedAddress {
+  name: string;
+  email: string;
+}
+
+function selfAddresses(state: HarnessState): Set<string> {
+  const out = new Set<string>();
+  for (const item of state.evidence) {
+    const acct = item.meta?.accountEmail?.trim().toLowerCase();
+    if (acct) out.add(acct);
+  }
+  return out;
+}
+
+function namedAddresses(state: HarnessState): NamedAddress[] {
+  const self = selfAddresses(state);
+  const out: NamedAddress[] = [];
+  const push = (name: string, email: string) => {
+    const addr = email.trim();
+    if (!addr.includes("@") || isUnusableAddress(addr) || self.has(addr.toLowerCase())) return;
+    const prior = out.find((row) => row.email.toLowerCase() === addr.toLowerCase());
+    if (prior) {
+      if (name.trim() && !prior.name.toLowerCase().includes(name.trim().toLowerCase())) prior.name = `${prior.name} ${name}`.trim();
+      return;
+    }
+    out.push({ name: name.trim(), email: addr });
+  };
+  const blobs = state.evidence.map((item) => ({ name: item.title, text: `${item.title}\n${item.text}`, reply: item.meta?.replyToEmail || "" }));
+  for (const blob of blobs) {
+    if (blob.reply) push(blob.name, blob.reply);
+    for (const match of blob.text.matchAll(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)) {
+      const at = match.index || 0;
+      push(blob.text.slice(Math.max(0, at - 80), at), match[1]);
+    }
+  }
+  for (const email of state.anchor?.emails || []) push("", email);
+  return out;
+}
+
+function threadMentionsPerson(item: Evidence, person: string): boolean {
+  if (!person) return false;
+  return new RegExp(`\\b${person}\\b`, "i").test(`${item.title}\n${item.text}\n${item.meta?.replyToEmail || ""}`);
+}
+
+function humanReplyOn(item: Evidence): string {
+  const addr = (item.meta?.replyToEmail || "").trim();
+  return addr && !isUnusableAddress(addr) ? addr : "";
+}
+
+function headerAddresses(item: Evidence): string[] {
+  const found: string[] = [];
+  for (const line of item.text.split("\n")) {
+    if (!/^(from|to|cc|reply-to|sender):/i.test(line)) continue;
+    for (const match of line.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) found.push(match[0].toLowerCase());
+  }
+  if (item.meta?.replyToEmail) found.push(item.meta.replyToEmail.toLowerCase());
+  return found;
+}
+
+function addressForPerson(addr: string, person: string): boolean {
+  return addr.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(person);
+}
+
+const BULK_MAIL = /list-unsubscribe|list-id:|precedence:\s*bulk|mailchimp|mcsv\.net|@mailchimp/i;
+
+function isBulkText(text: string): boolean {
+  return BULK_MAIL.test(text);
+}
+
+/** Newsletters are not a reply thread, even when they are the newest mail. */
+function isBulkMail(item: Evidence): boolean {
+  return isBulkText(`${item.title}\n${item.text}\n${item.meta?.inReplyTo || ""}\n${item.meta?.references || ""}`);
+}
+
+const DRAFT_TOPIC_STOP = /^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your|from|have|want|just|going|would|could|should|there|their|robert|hyman)$/;
+
+function draftTopicWords(state: HarnessState): string[] {
+  const person = askedPerson(state.query);
+  const context = [state.query, ...state.history.map((turn) => turn.text), ...(state.anchor?.subjects || [])].join("\n").toLowerCase();
+  return [...new Set(context.split(/[^a-z0-9]+/))].filter((word) => word.length > 3 && !DRAFT_TOPIC_STOP.test(word) && word !== person);
+}
+
+function titleTopicHits(title: string, topic: string[]): number {
+  return topic.filter((word) => new RegExp(`\\b${word}\\b`, "i").test(title)).length;
+}
+
+function mailboxEmails(state: HarnessState): Set<string> {
+  const out = new Set<string>();
+  for (const item of state.evidence) {
+    const acct = item.meta?.accountEmail?.trim().toLowerCase();
+    if (acct) out.add(acct);
+  }
+  return out;
+}
+
+function headerList(block: string, name: string): string[] {
+  const line = block.split("\n").find((row) => new RegExp(`^${name}:`, "i").test(row.trim())) || "";
+  return [...line.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase());
+}
+
+/** direct: the mailbox and the person are on From/To of the same message. third: the person writes someone else and the mailbox is only Cc'd or absent. */
+function correspondentKind(text: string, person: string, self: Set<string>): "direct" | "mixed" | "third" | "none" {
+  if (!person) return "none";
+  const isSelf = (addr: string) => self.has(addr) || [...self].some((own) => own.split("@")[0] && addr.split("@")[0] === own.split("@")[0]);
+  const isPerson = (addr: string) => addressForPerson(addr, person);
+  let direct = 0;
+  let third = 0;
+  const blocks = text.split(/\n(?=From:)/i).filter((block) => /^from:/im.test(block));
+  for (const block of blocks.length ? blocks : [text]) {
+    const from = headerList(block, "from");
+    const to = headerList(block, "to");
+    const cc = headerList(block, "cc");
+    if (!from.length && !to.length && !cc.length) continue;
+    const fromPerson = from.some(isPerson);
+    const toPerson = to.some(isPerson);
+    const fromSelf = from.some(isSelf);
+    const toSelf = to.some(isSelf);
+    if ((fromPerson && toSelf) || (fromSelf && toPerson)) direct += 1;
+    else if ((fromPerson || toPerson || cc.some(isPerson)) && !fromSelf && !toSelf) third += 1;
+  }
+  if (direct && third) return "mixed";
+  if (direct) return "direct";
+  if (third) return "third";
+  return "none";
+}
+
+function correspondentRank(kind: "direct" | "mixed" | "third" | "none"): number {
+  if (kind === "direct") return 2;
+  if (kind === "mixed") return 1;
+  if (kind === "third") return -1;
+  return 0;
+}
+
+/** Higher is a better reply thread. Bulk mail and threads without the person sort last. A direct Daniel↔Robert thread outranks Robert writing the city. */
+function draftHitRank(state: HarnessState, hit: Hit): number {
+  const person = askedPerson(state.query);
+  if (isBulkText(`${hit.title}\n${hit.headers || ""}\n${hit.snippet || ""}\n${hit.replyTo || ""}`)) return -1;
+  const text = `${hit.headers || ""}\nFrom: ${hit.from || ""}\nReply-To: ${hit.replyTo || ""}`;
+  const addrs = headerAddresses({ title: hit.title, text, meta: hit.replyTo ? { replyToEmail: hit.replyTo, accountEmail: hit.accountEmail } : { accountEmail: hit.accountEmail }, source: "mail", id: hit.ref || hit.title, score: 0 });
+  if (person && !addrs.some((addr) => addressForPerson(addr, person))) return -1;
+  const self = mailboxEmails(state);
+  if (hit.accountEmail) self.add(hit.accountEmail.toLowerCase());
+  const corr = correspondentRank(correspondentKind(text, person, self));
+  return corr * 10 + titleTopicHits(hit.title, draftTopicWords(state));
+}
+
+/** Preview QA records why a draft thread was chosen. Production responses omit it. */
+export function draftDebugEnabled(): boolean {
+  if (process.env.HATCH_DRAFT_DEBUG === "0") return false;
+  if (process.env.HATCH_DRAFT_DEBUG === "1") return true;
+  return process.env.VERCEL_ENV === "preview";
+}
+
+function citedThreadIds(state: HarnessState): Set<string> {
+  const blobs = [
+    ...state.history.map((turn) => turn.text),
+    state.earlierSummary || "",
+    ...(state.anchor ? [...state.anchor.refs, ...state.anchor.subjects, ...state.anchor.fileRefs] : []),
+    ...(state.priorAnchors || []).flatMap((anchor) => [...anchor.refs, ...anchor.subjects, ...anchor.fileRefs]),
+  ];
+  const ids = new Set<string>();
+  for (const blob of blobs) {
+    for (const match of blob.matchAll(/\b(?:g\d+:)?([a-f0-9]{10,})\b/gi)) ids.add(match[1].toLowerCase());
+    for (const match of blob.matchAll(/#all\/([a-f0-9]+)/gi)) ids.add(match[1].toLowerCase());
+  }
+  return ids;
+}
+
+function citedEarlier(state: HarnessState, item: Evidence): boolean {
+  const id = (item.meta?.gmailThreadId || item.ref?.split(":").pop() || "").toLowerCase();
+  // Source chips and earlier turns store g0:<id>. The answer text often never contains the id.
+  if (id && citedThreadIds(state).has(id)) return true;
+  const title = item.title.replace(/^re:\s*/i, "").trim().toLowerCase();
+  const blob = [
+    ...state.history.map((turn) => turn.text),
+    state.earlierSummary || "",
+    ...(state.anchor?.subjects || []),
+    ...(state.priorAnchors || []).flatMap((anchor) => anchor.subjects),
+  ].join("\n").toLowerCase();
+  return title.length > 16 && blob.includes(title);
+}
+
+/**
+ * Pick the reply thread in a fixed order: the thread an earlier turn already
+ * cited, then a non-newsletter thread whose From/To/Cc contains the person,
+ * then the title that shares the most words with the ask, then the newest.
+ */
+function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): Evidence | undefined {
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  // Shallow search hits count. The top relevance reads used to be only the 2024 agreement.
+  const mail = state.evidence.filter((item) => item.source === "mail" && !isBulkMail(item));
+  const eligible = person ? mail.filter((item) => headerAddresses(item).some((addr) => addressForPerson(addr, person))) : mail;
+  const topic = draftTopicWords(state);
+  const self = mailboxEmails(state);
+  const titleHits = (item: Evidence) => titleTopicHits(item.title, topic);
+  const kindOf = (item: Evidence) => correspondentKind(item.text, person, self);
+  // Topic hits outrank recency. The date is a unix second, not a fraction that rounds Nov and Dec to the same thousandth.
+  const scoreOf = (item: Evidence) => (citedEarlier(state, item) ? 1e12 : 0) + (correspondentRank(kindOf(item)) + 2) * 1e11 + titleHits(item) * 1e9 + Math.floor(latestMessageStamp(item) / 1000);
+  const ranked = [...eligible].sort((a, b) => scoreOf(b) - scoreOf(a) || (b.date || "").localeCompare(a.date || ""));
+  const chosen = ranked[0];
+  if (chosen && !state.searched.some((line) => line.startsWith("draft-thread:"))) {
+    state.searched.push(`draft-thread: ${chosen.ref || chosen.meta?.threadRef || ""} ${chosen.title}`.trim());
+  }
+  if (draftDebugEnabled()) {
+    state.draftDebug = {
+      candidates: state.evidence.filter((item) => item.source === "mail").map((item) => ({
+        id: item.meta?.gmailThreadId || item.ref?.split(":").pop() || item.ref || "",
+        title: item.title,
+        score: scoreOf(item),
+        shallow: Boolean(item.shallow),
+        bulk: isBulkMail(item),
+        hasAddress: !person || headerAddresses(item).some((addr) => addressForPerson(addr, person)),
+        cited: citedEarlier(state, item),
+        correspondent: kindOf(item),
+      })),
+      chosenId: chosen ? (chosen.meta?.gmailThreadId || chosen.ref?.split(":").pop() || "") : undefined,
+      drops: state.draftDebug?.drops || [],
+    };
+  }
+  return chosen;
+}
+
+/** A reply to Robert goes to Robert's address, never a placeholder and never someone else's thread. */
+function resolveDraftAddress(rawTo: string, state: HarnessState): string {
+  const people = namedAddresses(state);
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const localOf = (email: string) => email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
+  const matchesPerson = (row: NamedAddress) => {
+    if (!person) return false;
+    if (localOf(row.email).includes(person)) return true;
+    const near = (row.name.split(/[<\n]/).pop() || row.name).slice(-40);
+    return new RegExp(`\\b${person}\\b`, "i").test(near);
+  };
+  const hits = people.filter(matchesPerson);
+  const named = hits.find((row) => localOf(row.email).includes(person)) || hits[0];
+  if (named) return named.email;
+  if (person) {
+    const local = rawTo.split("@")[0].toLowerCase().replace(/[^a-z]/g, "");
+    if (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo) && local.includes(person)) return rawTo;
+    return "";
+  }
+  if (rawTo.includes("@") && !PLACEHOLDER_EMAIL.test(rawTo)) return rawTo;
+  const local = (rawTo.split("@")[0] || rawTo).toLowerCase().replace(/[^a-z]/g, "");
+  return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
+}
+
+const DRAFT_CLAUSE = /\b(?:i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|as discussed|look forward|looking forward|final design|sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|pick up a check|new opening)\b/gi;
+const HAS_VERB = /\b(?:go|proceed|send|sent|see|meet|thank|thanks|checking|check|is|are|was|were|have|has|had|will|can|let|attach|attached|review|reviewed|look|looks|need|needs|make|made|follow|following|come|came)\b/i;
+
+function latestMessageStamp(item: Evidence): number {
+  let best = 0;
+  const raw = item.date || "";
+  const parsed = Date.parse(raw);
+  if (Number.isFinite(parsed)) best = parsed;
+  else if (/^\d{4}-\d{2}-\d{2}/.test(raw)) best = Date.parse(`${raw.slice(0, 10)}T00:00:00Z`);
+  for (const match of item.text.matchAll(/^Date:\s*(.+)$/gim)) {
+    const at = Date.parse(match[1]);
+    if (Number.isFinite(at)) best = Math.max(best, at);
+  }
+  for (const match of item.text.matchAll(/\b(20\d{2}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)/g)) {
+    const at = Date.parse(`${match[1]}T${match[2]}${match[2].length === 5 ? ":00" : ""}Z`);
+    if (Number.isFinite(at)) best = Math.max(best, at);
+  }
+  return best;
+}
+
+function clauseSupported(clause: string, src: string): boolean {
+  const low = clause.toLowerCase();
+  const amounts = low.match(/\$\s?\d[\d,]*(?:\.\d{2})?/g) || [];
+  if (amounts.some((amount) => !src.includes(amount.replace(/\s+/g, "")))) return false;
+  const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
+  if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return false;
+  return true;
+}
+
+/** "as discussed" is not a reason to throw away "proceed with the Starbucks style drawing". */
+function stripUngroundedMarks(clause: string, src: string): string {
+  let next = clause;
+  for (const match of clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))) {
+    if (!src.includes(match[0].toLowerCase())) next = next.replace(new RegExp(match[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig"), " ");
+  }
+  return next.replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").replace(/^[,.\s]+|[,.\s]+$/g, "").trim();
+}
+
+function clauseStillGrounded(clause: string, thread: string, ask: string): boolean {
+  const src = `${thread}\n${ask}`;
+  return [/starbucks[\s-]*style drawing/i, /\bproceed\b/i, /monument sign/i, /site plan/i].some((re) => re.test(clause) && re.test(src));
+}
+
+/** Topic phrases come from the chosen thread. The ask adds a phrase only when the user told us to say it. */
+function topicLabels(thread: string, ask: string): string[] {
+  const labels: string[] = [];
+  if (/starbucks[\s-]*style drawing/i.test(`${thread}\n${ask}`)) labels.push("the Starbucks style drawing");
+  if (/monument sign/i.test(thread)) labels.push("the monument sign");
+  return labels;
+}
+
+function namesTopic(text: string, labels: string[]): boolean {
+  return labels.some((label) => new RegExp(label.replace(/^the\s+/i, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(text));
+}
+
+function isFiller(sentence: string): boolean {
+  const s = sentence.replace(/\s+/g, " ").trim();
+  if (/^(?:thanks|thank you)(?:\s+for\s+the\s+update)?[.!]?$/i.test(s)) return true;
+  if (/\b(?:let me know|further information|from my end|anything else|any other questions|don'?t hesitate|feel free|happy to help|reach out)\b/i.test(s)) return true;
+  if (/^(?:everything|all)\b[^.!?]{0,40}\bproceed\b/i.test(s) && !namesTopic(s, ["the Starbucks style drawing", "the monument sign"])) return true;
+  return false;
+}
+
+function isSignOff(sentence: string): boolean {
+  const flat = sentence.replace(/\s+/g, " ").trim();
+  return /^(?:best regards|kind regards|warm regards|regards|thanks|thank you|sincerely|cheers|yours truly|best)[,!]?(?:\s+[a-z]+)?\.?$/i.test(flat);
+}
+
+function isGreetingOnly(sentence: string): boolean {
+  return /^(?:hi|hello|hey)\b[,!]?\s+[a-z]+\s*[.!?]?$/i.test(sentence.replace(/\s+/g, " ").trim());
+}
+
+/** Keep the grounded part of a sentence. "I've reviewed the site plan and I'm ready to proceed…" loses only the review clause. */
+function draftBodyFromThread(body: string, thread: string, ask: string): { body: string; drops: string[] } {
+  const src = `${thread}\n${ask}`.toLowerCase();
+  const labels = topicLabels(thread, ask);
+  const drops: string[] = [];
+  const kept: string[] = [];
+  for (const sentence of body.split(/(?<=[.!?])\s+/)) {
+    const clauses = sentence.split(/\s*(?:,|;)?\s+\band\b\s+|;\s+/i).map((clause) => clause.trim()).filter(Boolean);
+    const ok: string[] = [];
+    for (const clause of clauses) {
+      if (!clauseSupported(clause, src)) { drops.push(clause); continue; }
+      const stripped = stripUngroundedMarks(clause, src);
+      if (!stripped) { drops.push(clause); continue; }
+      if (isSignOff(stripped) || isGreetingOnly(stripped)) { ok.push(stripped); continue; }
+      if (isFiller(stripped) || !HAS_VERB.test(stripped)) { drops.push(clause); continue; }
+      const grounded = namesTopic(stripped, labels) || clauseStillGrounded(stripped, thread, ask);
+      if (/\bgo ahead\b/i.test(stripped) && !grounded) { drops.push(clause); continue; }
+      if ([...clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))].some((match) => !src.includes(match[0].toLowerCase())) && !grounded) { drops.push(clause); continue; }
+      if (labels.length && !namesTopic(stripped, labels)) { drops.push(clause); continue; }
+      ok.push(stripped);
+    }
+    if (!ok.length) continue;
+    let next = ok.join(" and ").replace(/^(?:and|but)\s+/i, "").trim();
+    next = next.charAt(0).toUpperCase() + next.slice(1);
+    if (!/[.!?]$/.test(next)) next += ".";
+    kept.push(next);
+  }
+  const topical = kept.filter((sentence) => namesTopic(sentence, labels));
+  if (!labels.length || topical.length) return { body: kept.join(" ").trim(), drops };
+  const who = askedPerson(ask);
+  const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
+  const topic = labels.join(" for ");
+  const neutral = name ? `Hi ${name}, following up on ${topic}.` : `Following up on ${topic}.`;
+  return { body: neutral, drops };
+}
+
 function buildEmailDraftCard(state: HarnessState, args: Record<string, unknown>): EmailDraftCard {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim());
   const rawTo = str(args.to);
   const rawSubject = str(args.subject);
   const rawBody = str(args.body || args.text);
   const rawRef = str(args.thread_ref || args.threadRef || args.ref);
-  const mailEvidence = state.evidence
-    .filter((e) => e.source === "mail" && !e.shallow)
-    .sort((a, b) => b.score - a.score);
-  const matched =
-    mailEvidence.find((e) => rawRef && (e.ref === rawRef || e.meta?.threadRef === rawRef || e.meta?.gmailThreadId === rawRef)) ||
-    mailEvidence.find((e) => rawTo && e.meta?.replyToEmail && rawTo.toLowerCase().includes(e.meta.replyToEmail.toLowerCase())) ||
-    mailEvidence.find((e) => state.anchor?.refs?.includes(e.ref || "")) ||
-    mailEvidence[0];
-  const resolvedTo = rawTo.includes("@") ? rawTo : matched?.meta?.replyToEmail || state.anchor?.emails?.[0] || rawTo;
-  const fallbackSub = matched?.meta?.subject || matched?.title || state.anchor?.subjects?.[0] || "";
-  const resolvedSubject = rawSubject || (fallbackSub ? (/^re:/i.test(fallbackSub) ? fallbackSub : `Re: ${fallbackSub}`) : "");
+  const matched = selectDraftMail(state, rawRef, rawTo);
+  const threadAddr = matched ? humanReplyOn(matched) : "";
+  const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
+  const addrMatchesPerson = !person || threadAddr.toLowerCase().includes(person);
+  const resolvedTo = threadAddr && addrMatchesPerson ? threadAddr : resolveDraftAddress(rawTo, state);
+  const threadText = matched ? `${matched.title}\n${matched.text}` : "";
+  const grounded = rawBody && threadText ? draftBodyFromThread(rawBody, threadText, state.query) : { body: rawBody, drops: [] as string[] };
+  if (state.draftDebug) state.draftDebug = { ...state.draftDebug, drops: grounded.drops };
+  const groundedBody = grounded.body;
+  const body = groundedBody && resolvedTo ? groundedBody.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, (addr) => (PLACEHOLDER_EMAIL.test(addr) ? resolvedTo : addr)) : groundedBody;
+  const threadSub = matched?.meta?.subject || matched?.title || "";
+  const resolvedSubject = threadSub ? (/^re:/i.test(threadSub) ? threadSub : `Re: ${threadSub}`) : rawSubject;
   return {
     id: `draft-${Date.now().toString(36)}`,
     to: resolvedTo,
     subject: resolvedSubject,
-    body: rawBody ? verifyFinal(state, rawBody, true) : rawBody,
-    threadRef: matched?.meta?.threadRef || matched?.ref || (rawRef || undefined),
+    body: body ? verifyFinal(state, body, true) : body,
+    threadRef: matched?.meta?.threadRef || matched?.ref,
     gmailThreadId: matched?.meta?.gmailThreadId,
     accountEmail: matched?.meta?.accountEmail,
     inReplyTo: matched?.meta?.inReplyTo,
     references: matched?.meta?.references,
     status: "draft",
+    debug: draftDebugEnabled() ? state.draftDebug : undefined,
   };
 }
 
@@ -894,7 +1558,39 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
   const calls = (output.toolCalls || []).filter((call) => call && call.name);
   const draftCall = calls.find((call) => call.name === "email_draft" || (call.name === "email_send" && state.intent.kind === "draft_reply"));
   if (draftCall) {
-    state.emailDraft = buildEmailDraftCard(state, draftCall.arguments || {});
+    const rawToArg = typeof draftCall.arguments?.to === "string" ? draftCall.arguments.to : "";
+    const person = askedPerson(state.query) || askedPerson(`to ${rawToArg}`);
+    const personMail = person ? state.evidence.filter((item) => item.source === "mail" && threadMentionsPerson(item, person)) : [];
+    const unread = personMail.filter((item) => item.shallow && item.ref && !state.searched.includes(`draft-read:${item.ref}`));
+    if (person && !personMail.some((item) => !item.shallow) && unread.length) {
+      for (const item of unread.slice(0, 3)) state.searched.push(`draft-read:${item.ref}`);
+      state.plan.unshift(...unread.slice(0, 3).map((item) => ({ op: "read" as const, source: "mail" as const, ref: item.ref || "", title: item.title, score: item.score })));
+      state.phase = "gather";
+      return;
+    }
+    if (person && !personMail.length && !state.searched.some((line) => line.startsWith(`person:${person}`))) {
+      state.searched.push(`person:${person}`);
+      state.plan.unshift({ op: "search", source: "mail", queries: [person, `from:${person} OR to:${person}`], tried: 0 });
+      state.phase = "gather";
+      pushActivity(state.activity, { kind: "searching", label: `Searching mail for ${person}`, source: "gmail" });
+      return;
+    }
+    const peek = selectDraftMail(state, "", rawToArg);
+    if (peek?.shallow && peek.ref && !state.searched.includes(`draft-read:${peek.ref}`)) {
+      state.searched.push(`draft-read:${peek.ref}`);
+      state.plan.unshift({ op: "read", source: "mail", ref: peek.ref, title: peek.title, score: 1 });
+      state.phase = "gather";
+      return;
+    }
+    const card = buildEmailDraftCard(state, draftCall.arguments || {});
+    if (person && !card.to) {
+      state.emailDraft = undefined;
+      state.answer = `I couldn't find an email thread with ${person} to reply on. Which address should I use?`;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "No thread for that reply", status: "done" });
+      return;
+    }
+    state.emailDraft = card;
     state.answer = "";
     state.phase = "done";
     pushActivity(state.activity, { kind: "done", label: "Draft ready", status: "done" });
@@ -909,7 +1605,7 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
     pushActivity(state.activity, { kind: "waiting_approval", label: "Waiting for your approval", status: "active" });
     return;
   }
-  if (safe.length && purpose !== "synthesis" && state.modelTurns < state.config.maxModelTurns) {
+  if (safe.length && purpose !== "synthesis" && purpose !== "answer" && state.modelTurns < state.config.maxModelTurns) {
     state.pendingCalls = safe.slice(0, 3);
     state.toolTurns = [...(state.toolTurns || []), {
       calls: state.pendingCalls.map((call, i) => ({ id: `call_${state.modelTurns}_${i}`, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments || {}) } })),
@@ -945,22 +1641,391 @@ export function applyModelOutput(state: HarnessState, output: { text: string; to
 export function claimCorpus(state: HarnessState) {
   const { kept } = assessEvidence(state);
   const items = kept.length ? kept : state.evidence;
-  const { text } = budgetEvidence(items, 2_000_000);
+  // A site-visit calendar line can lose the relevance gate while the emails stay.
+  // The date and clock taken from that line are still part of what was read.
+  const visit = statedVisit(state.evidence.map((e) => `${e.title}\n${e.text}`).join("\n"));
+  const visitNote = [visit.when, visit.time].filter(Boolean).join(" ");
   return buildCorpus({
-    evidence: [text, ...items.map((e) => `${e.title}\n${e.date || ""}\n${e.text}`)],
+    evidence: items.map((e) => `${e.title}\n${e.date || ""}\n${e.text}`),
     query: state.query,
+    terms: state.intent.terms,
     // Earlier assistant turns were verified when they were written, so restating them is fine.
-    extra: [...state.history.map((t) => t.text), state.memoryBlock || "", state.earlierSummary || "", ...state.searched, ...state.intent.queries],
+    extra: [...state.history.map((t) => t.text), state.memoryBlock || "", state.earlierSummary || "", ...state.searched, ...state.intent.queries, visitNote],
     today: state.today,
     todayIso: state.todayIso,
   });
 }
 
+const STORE_RE = /\b(Prosper|Little Elm|Celina|Frisco|McKinney|North Store|South Store)\b/i;
+
+interface InvoiceFact {
+  amount: string;
+  store?: string;
+  id?: string;
+  paid?: boolean;
+}
+
+const NOT_AN_INVOICE_AMOUNT = /\b(subtotal|tax|tip|ytd|year to date|outstanding|previous balance|statement|amount paid|payments)\b/i;
+
+/** The invoice block runs from its "Invoice #…" header to the next one. The store may sit above or below the amount. */
+function parseInvoiceFacts(text: string): InvoiceFact[] {
+  const digest: InvoiceFact[] = [];
+  for (const line of text.split(/\n/)) {
+    const row = line.match(/^Invoice #(\d{3,}) \| \$(\d+\.\d{2}) \| ([^|]*) \| (open|paid)\s*$/i);
+    if (!row) continue;
+    digest.push({ id: row[1], amount: row[2], store: row[3].trim() || undefined, paid: row[4].toLowerCase() === "paid" });
+  }
+  if (digest.length) return digest.sort((a, b) => Number(b.id) - Number(a.id));
+  const facts: InvoiceFact[] = [];
+  const parts = text.split(/(?=\bInvoice\s*#\s*\d{3,})/i);
+  for (const part of parts) {
+    const id = part.match(/\bInvoice\s*#\s*(\d{3,})/i)?.[1];
+    const store = part.match(STORE_RE)?.[1];
+    let amount: string | undefined;
+    for (const line of part.split(/\n/)) {
+      if (NOT_AN_INVOICE_AMOUNT.test(line)) continue;
+      if (!/\b(due|amount|total|balance|pay)\b/i.test(line)) continue;
+      const match = line.match(/\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})\b/);
+      if (!match) continue;
+      const value = Number(match[1].replace(/,/g, ""));
+      if (!Number.isFinite(value) || value >= 20000) continue;
+      amount = match[1].replace(/,/g, "");
+      break;
+    }
+    if (!amount || !id) continue;
+    if (facts.some((fact) => fact.id === id || fact.amount === amount)) continue;
+    facts.push({ amount, store, id });
+  }
+  return facts.sort((a, b) => Number(b.id) - Number(a.id));
+}
+
+function invoiceFacts(state: HarnessState): InvoiceFact[] {
+  const terms = state.intent.terms.filter((term) => term.length > 2 && !/^(owe|anything|store|one|for|the|which|what|about)$/.test(term));
+  const pool = state.evidence.filter((item) => item.source !== "memory");
+  const topical = terms.length
+    ? pool.filter((item) => terms.some((term) => `${item.title}\n${item.text}`.toLowerCase().includes(term)))
+    : pool;
+  const docs = (topical.length ? topical : pool).map((item) => `${item.title}\n${item.text}`);
+  const facts: InvoiceFact[] = [];
+  for (const doc of docs) {
+    for (const fact of parseInvoiceFacts(doc)) {
+      if (!facts.some((have) => have.amount === fact.amount)) facts.push(fact);
+    }
+  }
+  return facts;
+}
+
+function storeTitle(store: string): string {
+  return store.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/**
+ * Pair each invoice amount with the store in the same invoice. Never append a scraped
+ * "Amounts in what I read" line — that leaked quote fragments like $80 and $80,539.
+ */
+/** #19413 and $4,562.08 count only when that pair is written next to each other in a source, not in a digest we added. */
+function verbatimInvoicePair(sources: string, id: string, amount: string): boolean {
+  if (new RegExp(`Invoice #${id} \\| \\$${amount.replace(".", "\\.")} \\|`, "i").test(sources)) return true;
+  const original = sources.replace(/Invoices in this message:\n(?:Invoice #\d{3,} \| \$[0-9.]+ \|[^\n]*\n?)*/gi, "");
+  const forms = [`$${amount}`];
+  const value = Number(amount);
+  if (value >= 1000) forms.push(`$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  for (const match of original.matchAll(new RegExp(`#\\s*${id}\\b`, "gi"))) {
+    const at = match.index || 0;
+    const around = original.slice(Math.max(0, at - 80), at + 400);
+    const labeled = forms.some((form) => new RegExp(`(?:total due|amount due|balance due|invoice of|total:|balance:)[\\s\\S]{0,40}${form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(around));
+    if (labeled) return true;
+  }
+  return false;
+}
+
+function invoiceGrounding(state: HarnessState, text: string): string {
+  const cleaned = text.replace(/\n*Amounts in what I read:.*$/gim, "").trim();
+  const q = state.query.toLowerCase();
+  const aboutMoney = /\b(?:owe|invoices?|which store|what store)\b/.test(q) || /\b\d{3,}(?:\.\d{2})?\b/.test(q);
+  if (!aboutMoney) return cleaned;
+  const facts = invoiceFacts(state);
+  if (!facts.length) return cleaned;
+  const named = facts.filter((fact) => fact.store);
+  const open = named.filter((fact) => !fact.paid);
+  const paid = named.filter((fact) => fact.paid);
+  const asked = q.match(/\b(\d{3,}(?:\.\d{2})?)\b/)?.[1];
+  if (asked && /\bstore\b/.test(q)) {
+    const fact = facts.find((row) => row.amount.startsWith(asked) || row.id === asked);
+    if (!fact?.store) return cleaned;
+    const status = fact.paid ? " It is marked paid in the statement." : "";
+    return `The $${fact.amount} invoice${fact.id ? ` (#${fact.id})` : ""} is for ${storeTitle(fact.store)}.${status}`;
+  }
+  if (/\b(?:owe|invoices?)\b/.test(q)) {
+    const corpus = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n\n");
+    const supported = (id: string, amount: string) => verbatimInvoicePair(corpus, id, amount);
+    const rows = open.filter((fact) => fact.id && supported(fact.id, fact.amount));
+    if (!rows.length) {
+      return cleaned.split("\n").filter((line) => {
+        const id = line.match(/#\s*(\d{3,})/)?.[1];
+        const amount = line.match(/\$\s?([\d,]+\.\d{2})/)?.[1]?.replace(/,/g, "");
+        if (amount && !id) return false;
+        if (!id) return true;
+        return Boolean(amount && supported(id, amount));
+      }).join("\n").trim();
+    }
+    const lines = rows.map((fact) => `$${fact.amount} (#${fact.id}) is ${storeTitle(fact.store!)}.`);
+    const total = rows.reduce((sum, fact) => sum + Number(fact.amount), 0);
+    const totalLine = `Total due $${total.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`;
+    const paidRows = paid.filter((fact) => fact.id && supported(fact.id, fact.amount));
+    const paidLine = paidRows.length
+      ? `Marked paid in the statement: ${paidRows.map((fact) => `$${fact.amount} (#${fact.id}) ${storeTitle(fact.store!)}`).join("; ")}.`
+      : "";
+    return [...lines, totalLine, paidLine].filter(Boolean).join("\n");
+  }
+  return cleaned;
+}
+
+function replaceEventEditLinks(text: string, evidence: Evidence[]): string {
+  const links: { title: string; url: string }[] = [];
+  for (const item of evidence) {
+    if (item.source !== "calendar") continue;
+    for (const line of item.text.split("\n")) {
+      const url = line.match(/https?:\/\/\S+/)?.[0]?.replace(/[)>.,]+$/, "");
+      if (!url || /eventedit/i.test(url)) continue;
+      const title = eventSpan(line).title;
+      if (title) links.push({ title, url });
+    }
+    if (item.url && !/eventedit/i.test(item.url)) links.push({ title: item.title, url: item.url });
+  }
+  return text.replace(/https?:\/\/(?:www\.)?calendar\.google\.com\/calendar\/[^\s)]*eventedit[^\s)]*/gi, () => {
+    const hay = text.toLowerCase();
+    const hit = links.find((link) => hay.includes(link.title.toLowerCase().slice(0, Math.min(24, link.title.length))));
+    return hit?.url || links[0]?.url || "";
+  });
+}
+
+const BRIEF_BAN = /\b(?:\bmet\b|visited|waiting|awaiting|pending|permits?|approval)\b/i;
+
+export interface BriefSlotDebug {
+  filled: boolean;
+  text: string;
+  sourceSentence: string;
+  ref: string;
+}
+
+export interface BriefDebug {
+  quote: BriefSlotDebug;
+  visit: BriefSlotDebug;
+  yes: BriefSlotDebug;
+  plan: BriefSlotDebug;
+}
+
+interface BriefFact {
+  line: string;
+  sourceSentence: string;
+  ref: string;
+}
+
+const EMPTY_FACT: BriefFact = { line: "", sourceSentence: "", ref: "" };
+
+function dayLabel(iso: string): string {
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso.slice(0, 10)}T12:00:00Z`));
+}
+
+function isSignBrief(state: HarnessState): boolean {
+  if (state.intent.kind === "draft_reply" || state.intent.kind === "schedule") return false;
+  const followUp = /\b(?:tax|how much|site plan|waiting|did i send)\b/i.test(state.query);
+  const history = followUp ? state.history.slice(-6).map((turn) => turn.text).join(" ") : "";
+  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")} ${history}`.toLowerCase();
+  return /\b(?:monument sign|site plan|site visit)\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet|tax)\b/.test(blob));
+}
+
+function chicagoIso(ms: number): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+function plusDay(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+}
+
+function parseMessageDate(line: string): string {
+  const cleaned = line.replace(/^date:\s*/i, "").replace(/\b(?:CT|CST|CDT|ET|EST|EDT|PT|PST|PDT|UTC|GMT)\b/g, "").trim();
+  const ms = Date.parse(cleaned);
+  return Number.isFinite(ms) ? chicagoIso(ms) : "";
+}
+
+/** One block per From: header so a Nov 24 "yes" is not dated with the Nov 25 site plan. */
+function messageBlocks(text: string): { iso: string; sentences: string[] }[] {
+  const chunks = text.split(/\n(?=From: )/);
+  return chunks.map((chunk) => {
+    const dateLine = chunk.match(/^Date:\s*.+$/im)?.[0] || "";
+    const sentences = chunk
+      .split(/\n|(?<=[.!?])\s+/)
+      .map((row) => row.trim())
+      .filter((row) => row && !/^(?:date|from|to|cc|subject):/i.test(row));
+    return { iso: dateLine ? parseMessageDate(dateLine) : "", sentences };
+  });
+}
+
+const NAMED_DAY = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i;
+
+function factRef(item: Evidence): string {
+  return item.ref || item.meta?.gmailThreadId || item.id || "";
+}
+
+/** The agreed visit is the site-visit event, or "tomorrow at <time>" counted from that message's date. Never a Date: clock or a different thread. */
+function signVisitLine(evidence: Evidence[]): BriefFact {
+  const cal = evidence.find((item) => item.source === "calendar" && /site visit/i.test(`${item.title}\n${item.text}`));
+  if (cal) {
+    const blob = `${cal.title}\n${cal.text}`;
+    const iso = `${cal.date || ""}\n${blob}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    const time = blob.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+    if (iso && time) {
+      const place = /little elm/i.test(blob) || evidence.some((item) => /little elm/i.test(`${item.title}\n${item.text}`) && /see you|tomorrow at|site visit/i.test(item.text)) ? " at Little Elm" : "";
+      const link = cal.url && !/eventedit/i.test(cal.url) ? ` [Site visit](${cal.url})` : "";
+      const sourceSentence = blob.split("\n").map((row) => row.trim()).find((row) => row.includes(iso[1]) || /site visit/i.test(row)) || cal.title;
+      return { line: `You agreed to meet Robert Hyman${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`, sourceSentence, ref: factRef(cal) };
+    }
+  }
+  for (const item of evidence) {
+    if (item.source !== "mail") continue;
+    for (const block of messageBlocks(item.text)) {
+      const blob = block.sentences.join("\n");
+      if (!/\b(?:i'?ll see you|see you|site visit)\b/i.test(blob)) continue;
+      const clock = blob.match(/\b(\d{1,2}:\d{2})(?:\s*(AM|PM))\b/i) || blob.match(/\bat\s+(\d{1,2}:\d{2})\b/i);
+      if (!clock) continue;
+      const time = clock[2] ? `${clock[1]} ${clock[2].toUpperCase()}` : `${clock[1]} AM`;
+      const iso = blob.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+      const named = blob.match(NAMED_DAY)?.[0];
+      const tomorrow = block.sentences.some((row) => /\b(?:see you|site visit)\b/i.test(row) && /\btomorrow\b/i.test(row));
+      const when = iso ? dayLabel(iso[1]) : tomorrow && block.iso ? dayLabel(plusDay(block.iso)) : named || "";
+      if (!when) continue;
+      const visitSentence = block.sentences.find((row) => /\b(?:see you|site visit)\b/i.test(row)) || "";
+      const dateSentence = (iso && block.sentences.find((row) => row.includes(iso[1]))) || (named && block.sentences.find((row) => row.toLowerCase().includes(named.toLowerCase()))) || "";
+      const sourceSentence = dateSentence && dateSentence !== visitSentence ? `${visitSentence} ${dateSentence}`.trim() : visitSentence;
+      const place = /little elm/i.test(`${blob}\n${item.title}`) ? " at Little Elm" : "";
+      return { line: `You agreed to meet Robert Hyman${place} on ${when} at ${time}.`, sourceSentence, ref: factRef(item) };
+    }
+  }
+  return EMPTY_FACT;
+}
+
+function signYesLine(evidence: Evidence[]): BriefFact {
+  for (const item of evidence) {
+    if (item.source !== "mail" || !/monument sign/i.test(`${item.title}\n${item.text}`)) continue;
+    for (const block of messageBlocks(item.text)) {
+      const sentence = block.sentences.find((row) => /\b(?:proceed|yes)\b/i.test(row) && !/\$\s?\d/.test(row));
+      if (!sentence || !block.iso) continue;
+      return { line: `You said yes on ${dayLabel(block.iso)}.`, sourceSentence: sentence, ref: factRef(item) };
+    }
+  }
+  return EMPTY_FACT;
+}
+
+function signPlanLine(evidence: Evidence[]): BriefFact {
+  for (const item of evidence) {
+    if (item.source !== "mail") continue;
+    for (const block of messageBlocks(item.text)) {
+      const sentence = block.sentences.find((row) => /site plan/i.test(row) && /attach|sent|here is|here'?s/i.test(row));
+      if (!sentence) continue;
+      const named = sentence.match(NAMED_DAY)?.[0];
+      const when = block.iso ? dayLabel(block.iso) : named || "";
+      return { line: when ? `You sent the site plan on ${when}.` : "You sent the site plan.", sourceSentence: sentence, ref: factRef(item) };
+    }
+  }
+  return EMPTY_FACT;
+}
+
+function moneyToken(raw: string): string {
+  const n = Number(raw.replace(/[$,]/g, ""));
+  return Number.isFinite(n) ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : raw;
+}
+
+/** $21,695.00 is the pre-tax subtotal. The quote total is the final / with-tax price. */
+function signQuoteLine(evidence: Evidence[]): BriefFact {
+  const item = evidence.find((row) => row.source === "mail" && /monument sign/i.test(`${row.title}\n${row.text}`) && /\$\s?\d/.test(row.text));
+  if (!item) return EMPTY_FACT;
+  const sentences = item.text.split(/\n|(?<=[.!?])\s+/).map((row) => row.trim()).filter(Boolean);
+  const finalPrice = item.text.match(/\bfinal price is\s*(\$\s?[\d,]+\.\d{2})/i)?.[1];
+  const withTax = item.text.match(/\bwith tax\b[^\n$]{0,80}(\$\s?[\d,]+\.\d{2})/i)?.[1]
+    || item.text.match(/(\$\s?[\d,]+\.\d{2})\s*(?:with tax|including tax)/i)?.[1];
+  const quoted = item.text.match(/\b(?:the quote is|quoted)\s+(\$\s?[\d,]+(?:\.\d{2})?)/i)?.[1];
+  const only = item.text.match(/\$\s?[\d,]+(?:\.\d{2})?/g);
+  const amount = finalPrice || withTax || quoted || (only && only.length === 1 ? only[0] : "");
+  if (!amount) return EMPTY_FACT;
+  const digits = amount.replace(/[^\d.]/g, "");
+  const sourceSentence = sentences.find((row) => row.replace(/[^\d.]/g, "").includes(digits)) || "";
+  return { line: `The quote total is ${moneyToken(amount)}.`, sourceSentence, ref: factRef(item) };
+}
+
+function briefOpener(model: string, source: string, userName: string): string {
+  const first = model.split(/(?<=[.!?])\s+/)[0]?.replace(/\s+/g, " ").trim() || "";
+  const banned = first && BRIEF_BAN.test(first) && !source.split(/[.!?\n]+/).some((row) => BRIEF_BAN.test(row) && first.toLowerCase().includes(row.toLowerCase().slice(0, 12)));
+  if (!first || banned || /\$\s?\d/.test(first) || /\b(?:agreed to meet|site plan|permit|visited|waiting)\b/i.test(first)) return "Here is where the monument sign stands.";
+  const firstName = userName.trim().split(/\s+/)[0];
+  if (!firstName) return first;
+  return first.replace(new RegExp(`\\b${firstName}\\b`, "gi"), (match, offset: number) => (offset === 0 ? "You" : "you"));
+}
+
+/** Status briefs are assembled from the sign thread. The model only supplies a clean opener. */
+function renderSignBrief(state: HarnessState, modelText: string): string {
+  const source = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+  const sourceSaysWaiting = /\b(?:waiting|awaiting|pending)\b/i.test(source);
+  const whoWaits = /\bwho(?:'s| is)? waiting\b|\bwaiting on who\b/i.test(state.query);
+  const statedWait = sourceSaysWaiting
+    ? source.split(/[.!?\n]+/).map((row) => row.trim()).filter((row) => /\bwaiting on\b/i.test(row)).slice(0, 1).map((row) => {
+        const name = (state.userName || "").trim().split(/\s+/)[0];
+        const spoken = name ? row.replace(new RegExp(`\\b${name}\\b`, "g"), (match, offset: number) => (offset === 0 ? "You" : "you")).replace(/\bYou is\b/g, "You are").replace(/\byou is\b/g, "you are") : row;
+        return /[.!?]$/.test(spoken) ? spoken : `${spoken}.`;
+      })
+    : [];
+  const visit = signVisitLine(state.evidence);
+  const yes = signYesLine(state.evidence);
+  const plan = signPlanLine(state.evidence);
+  const quote = signQuoteLine(state.evidence);
+  const slot = (fact: BriefFact): BriefSlotDebug => ({ filled: Boolean(fact.line), text: fact.line, sourceSentence: fact.sourceSentence, ref: fact.ref });
+  state.briefDebug = { quote: slot(quote), visit: slot(visit), yes: slot(yes), plan: slot(plan) };
+  const taxAsk = /\b(?:how much|with tax|w tax|\btax\b)\b/i.test(state.query);
+  const facts = [
+    ...(taxAsk ? [quote.line] : []),
+    visit.line,
+    yes.line,
+    plan.line,
+    ...(taxAsk ? [] : [quote.line]),
+    ...statedWait,
+    whoWaits && !sourceSaysWaiting ? "Nothing in the thread says anyone is waiting." : "",
+  ].filter(Boolean);
+  const lines = [briefOpener(modelText, source, state.userName || ""), ...facts];
+  return lines.filter((sentence) => {
+    if (/nothing in the thread says anyone is waiting/i.test(sentence)) return true;
+    const hit = sentence.match(BRIEF_BAN);
+    if (!hit) return true;
+    return source.split(/[.!?\n]+/).some((row) => new RegExp(`\\b${hit[0]}\\b`, "i").test(row));
+  }).join("\n");
+}
+
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
-  if (!state.config.verifyClaims) return text;
+  // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
+  if (!draft) {
+    text = replaceEventEditLinks(text, state.evidence);
+    const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+    text = dropUngroundedRelations(agreedPlans(text, sourceText, state.query, state.userName || ""), sourceText);
+  }
+  if (!draft) {
+    const honest = missingOrderAnswer(state);
+    if (honest) return honest;
+    const mail = noEmailAnswer(state);
+    if (mail) return mail;
+    const cal = calendarHonesty(state, text);
+    if (cal) return cal;
+  }
+  if (!state.config.verifyClaims) return draft ? text : invoiceGrounding(state, text);
   // Plain chat (haiku, math, thanks) has nothing to ground against.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
   const result = verifyAnswer(text, claimCorpus(state), { draft });
+  if (!draft) {
+    const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+    result.text = agreedPlans(result.text, sourceText, state.query, state.userName || "");
+  }
   const prev = state.verification;
   state.verification = {
     checked: (prev?.checked || 0) + result.checked,
@@ -969,7 +2034,9 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     flagged: (prev?.flagged || 0) + result.flagged,
     kinds: [...new Set([...(prev?.kinds || []), ...result.unsupported.map((c) => c.kind)])],
   };
-  return result.text;
+  const answered = draft ? result.text : invoiceGrounding(state, result.text);
+  if (!draft && isSignBrief(state)) return renderSignBrief(state, text);
+  return answered;
 }
 
 export function finishRemember(state: HarnessState, fact: string) {

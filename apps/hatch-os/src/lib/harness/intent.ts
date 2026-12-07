@@ -57,7 +57,7 @@ const STOP = new Set(
     "hey hi hello yo ok okay so then also again now today yesterday tomorrow tmrw tmr week month year last next this past new " +
     "current present existing ongoing active follow following followup up waiting left remaining submit submitted submission submitting register registered decide decided decision according " +
     "send sent sending say said saying draft reply respond write wrote tell told ask asked w re regarding wrt " +
-    "pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
+    "doing done one ones lately recently pdf docx xlsx csv news approving approve approved fixed done ready due back hear heard ever missed happen happened happening going where wheres whos when whens much many still yet"
   ).split(/\s+/),
 );
 
@@ -157,7 +157,7 @@ export function analyzeIntent(
   const driveCalendar = /\b(?:social|content|editorial|marketing|posting|campaign|promo|holiday)(?:\s+media)?\s+calendar\b/.test(lower);
   let kind: IntentKind = "chat";
   if (/\b(up to speed|catch me up|status|where (are|do) we|where.*stand|what'?s? (going on|happening|the latest|new)|latest on|update on|any (news|word|update)|recap|summar|brief me|rundown|lowdown|progress)\b/.test(lower)) kind = "status_brief";
-  else if (/\b(draft|write|reply|respond|follow up|followup|send)\b.{0,40}\b(email|reply|response|note|him|her|them|back)\b/.test(lower) || /^(reply|respond)\b/.test(lower)) kind = "draft_reply";
+  else if (!/\b(?:did|have|has)\s+(?:i|we|you|he|she)\s+send\b/.test(lower) && (/\b(draft|write|reply|respond|follow up|followup|send)\b.{0,40}\b(email|reply|response|note|him|her|them|back)\b/.test(lower) || /^(reply|respond)\b/.test(lower))) kind = "draft_reply";
   else if (!driveCalendar && /\b(cal|calendar|schedule|meeting|meetings|appointment|free|busy|available|availability|when am i|whats on|what's on)\b/.test(lower)) kind = "schedule";
   else if (driveCalendar || /\b(find|where is|wheres|look up|lookup|pull up|did .{1,30} (send|say|reply|email)|what did|who (sent|said|is)|do (i|we) have|search|dig up|locate|the (pdf|doc|contract|quote|invoice|email|file))\b/.test(lower)) kind = "find";
 
@@ -211,12 +211,25 @@ export function analyzeIntent(
     !workSignal &&
     (/^(?:lol|haha|lmao|lmfao|wtf|bruh|bro|wait|yo)\b/i.test(lower) ||
       /^(?:what(?:'s| is)(?: a| an| the)?|who(?:'s| is)|why(?: is| are)?|how(?: does| do| to)?)\b/.test(lower));
+  const aboutHatchSettings =
+    (
+      /\b(?:my|your|the|hatch)?\s*settings\b/.test(lower) ||
+      /\bmodel\s+(?:and\s+)?ethics\b/.test(lower) ||
+      /\b(?:which|what) model(?:\s+(?:am i|are you|is hatch|are we|do i|do we)|\s+using)\b/.test(lower) ||
+      /\bconnected apps?\b/.test(lower) ||
+      /\b(?:my|the|saved) routines?\b/.test(lower)
+    ) &&
+    !mentionsSource &&
+    entities.length === 0;
   const general =
     mathExpr ||
     generalAdvice ||
     casualGreeting ||
     casualQuestion ||
+    aboutHatchSettings ||
+    /\b(?:article|news story|headline|post)\b[\s\S]{0,80}\b(?:fake|real|legit|true|hoax)\b/i.test(raw) ||
     /\b(haiku|poem|limerick|joke|song|story|riddle|translate|definition|define|synonym|explain (how|what|why)|what is an? |who was|capital of)\b|\d+(\.\d+)?\s*%\s*of\s*\d|^[\d\s+\-*\/x%().,=?]+$|\b(hi|hello|hey|thanks|thank you)\W*$/i.test(raw);
+  if (aboutHatchSettings) kind = "chat";
   if (kind === "chat" && !general && tokens.length && (hasMail || hasFiles)) kind = "find";
   if (kind === "chat" && !mathExpr && (entities.length || mentionsSource) && tokens.length) kind = entities.some((e) => e.kind === "project") ? "status_brief" : "find";
 
@@ -270,8 +283,15 @@ export function analyzeIntent(
   const broad = [...new Set([...strong.slice(0, 3), ...strong.flatMap((t) => SYNONYMS[t] || []).slice(0, 2), ...extras.slice(0, 2), ...topic.filter((t) => WEAK.has(t)).flatMap((t) => SYNONYMS[t] || []).slice(0, 1)])];
   if (broad.length > 1) queries.push(broad.join(" OR "));
   else if (broad.length === 1) queries.push(broad[0]);
+  // A bare "sign" ("sign stuff where are we") means signage; as a verb it matches every "please sign the agreement".
+  if (terms.length && terms.every((t) => t === "sign" || t === "signs")) {
+    queries.unshift(`signage OR "monument sign" OR "sign permit" OR "sign code" OR "sign quote"`);
+  }
   const topicQuery = topic.length && topic.length < terms.length ? topic.slice(0, 4).join(" ") : broad.length > 1 ? broad.join(" OR ") : undefined;
   if (kind === "draft_reply") {
+    const named = lower.match(/\b(?:reply to|email to|write to|to)\s+([a-z]{2,})\b/);
+    const who = named && !/^(?:the|a|an|me|him|her|them|this|that|sign|it|us)$/.test(named[1]) ? named[1] : "";
+    if (who) queries.unshift(`${who} ${topic.slice(0, 3).join(" ")}`.trim(), `from:${who} OR to:${who}`);
     const person = entities.find((e) => e.kind === "person" && e.email);
     if (person) queries.splice(Math.min(1, queries.length), 0, `from:${person.email} OR to:${person.email}`);
   }
@@ -297,7 +317,7 @@ export function analyzeIntent(
   let sources: SourceKind[] = [];
   const wantsFiles = driveCalendar || /\b(drive|onedrive|doc|docs|document|file|files|pdf|spreadsheet|sheet|deck|contract|drawing|drawings|rendering|proof|plans)\b/.test(lower);
   const wantsMail = /\b(email|emails|mail|inbox|gmail|outlook|said|say|sent|send|reply|replied|wrote|heard)\b/.test(lower);
-  if (kind === "status_brief") sources = ["mail", "files", "library"];
+  if (kind === "status_brief") sources = ["mail", "files", "library", ...(/\b(?:sign|visit|meet)\b/.test(lower) ? (["calendar"] as SourceKind[]) : [])];
   else if (kind === "find") sources = wantsFiles && !wantsMail ? ["files", "library", "mail"] : ["mail", "files", "library"];
   else if (kind === "draft_reply") sources = ["mail", "library"];
   else if (kind === "schedule") sources = ["calendar", ...(entities.some((e) => e.kind === "person") ? (["mail"] as SourceKind[]) : [])];
@@ -322,7 +342,9 @@ export function analyzeIntent(
   if (opts.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(opts.todayIso)) {
     const base = new Date(`${opts.todayIso}T12:00:00Z`);
     const day = (n: number) => new Date(base.getTime() + n * 86400000).toISOString().slice(0, 10);
-    if (/\b(tmrw|tmr|tomorrow)\b/.test(lower)) dateRange = { from: day(1), to: day(1) };
+    const explicit = explicitCalendarDate(lower, opts.todayIso);
+    if (explicit) dateRange = explicit;
+    else if (/\b(tmrw|tmr|tomorrow)\b/.test(lower)) dateRange = { from: day(1), to: day(1) };
     else if (/\btoday\b/.test(lower)) dateRange = { from: day(0), to: day(0) };
     else if (/\bnext week\b/.test(lower)) dateRange = { from: day(7 - base.getUTCDay() + 1), to: day(7 - base.getUTCDay() + 7) };
     else if (/\b(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday)?\b/.test(lower) && (kind === "schedule" || followUp)) {
@@ -336,4 +358,98 @@ export function analyzeIntent(
   }
 
   return { kind, needsTools, sources, dateRange, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+}
+
+const MONTH_NUM: Record<string, number> = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6,
+  jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
+
+/** "Friday December 4" is that calendar day, not whichever Friday is coming up. */
+function explicitCalendarDate(lower: string, todayIso: string): { from: string; to: string } | undefined {
+  const named = lower.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?\b/);
+  const numeric = lower.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(20\d{2}))?\b/);
+  let month = 0;
+  let day = 0;
+  let year = Number(todayIso.slice(0, 4));
+  if (named) {
+    month = MONTH_NUM[named[1]] || 0;
+    day = Number(named[2]);
+    if (named[3]) year = Number(named[3]);
+  } else if (numeric) {
+    month = Number(numeric[1]);
+    day = Number(numeric[2]);
+    if (numeric[3]) year = Number(numeric[3]);
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const parsed = new Date(`${iso}T12:00:00Z`);
+  if (parsed.getUTCMonth() + 1 !== month || parsed.getUTCDate() !== day) return undefined;
+  return { from: iso, to: iso };
+}
+
+/** Words in a calendar ask that describe the time window or availability, not an event's title. */
+export const CALENDAR_FILLER =
+  /\b(?:am|i|do|we|have|anything|any|free|busy|available|availability|open|booked|slot|slots|time|morning|afternoon|evening|night|tonight|noon|lunch ?time|day|days|weekend|weekday|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}(?:st|nd|rd|th)?|on|for|the|at|in|this|next|coming|whats|what's|what|is|my|me|cal|cals|gcal|ical|calendar|schedule|events?|meetings?|today|tomorrow|tmrw|tmr|week)\b/gi;
+
+/** True when every search word only names a time window or availability ("am i free friday afternoon"). */
+export function isAvailabilityOnly(words: string[] | string): boolean {
+  const text = Array.isArray(words) ? words.join(" ") : words;
+  return !text.replace(CALENDAR_FILLER, " ").replace(/[^a-z0-9]+/gi, " ").trim();
+}
+
+// "in order to" is not a purchase. "board order" / "the order" / "order #12" is.
+const ORDER_TOPIC = /\b(?:orders|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase orders?|p\.o\.s?|(?<!in\s)order(?!\s+to\b))\b/i;
+const ORDER_STANDING = /\b(?:status|updates?|where|latest|news|progress|recap|brief|any|ship(?:ped|s|ment|ping)?|deliver(?:y|ed|ies)?|placed|installed|complete[d]?|what about|how about)\b/i;
+
+/**
+ * A status/update/shipping question about an order, invoice, or shipment
+ * ("any update on the drive thru menu board order"), not a design or calendar lookup.
+ */
+export function isOrderStatusAsk(query: string, kind?: IntentKind): boolean {
+  const q = String(query || "");
+  if (kind === "draft_reply" || kind === "remember" || kind === "chat" || kind === "schedule") return false;
+  if (!ORDER_TOPIC.test(q)) return false;
+  if (kind === "status_brief") return true;
+  if (/^(?:and|so|ok|okay)\b/i.test(q.trim())) return true;
+  return ORDER_STANDING.test(q);
+}
+
+// Strong: this sentence is itself an order/invoice/shipping record.
+const STRONG_RECORD = /\b(?:purchase orders?|p\.?o\.?\s*#?\s*\d{3,}|order\s*#\s*[A-Z0-9-]+|order\s*(?:no|number|num)\b|(?:your|our|my|this)\s+order\b|the\s+order\s+(?:was|is|has|had|#|number|no\b)|order\s+(?:was\s+|is\s+|has\s+been\s+|has\s+)?(?:placed|confirmed|shipped|complete|completed)\b|placed\s+(?:the\s+|an\s+|our\s+|my\s+)?order\b|shipment\b|shipping\s+(?:confirmation|notice|update|label)\b|tracking(?:\s+number|\s*#)\s*[A-Z0-9-]+|invoice\s*#\s*[A-Z0-9-]+)/i;
+// Weak: the word appears in reviews ("catering invoices", "coffee orders were up") and must sit in the same sentence as the subject.
+const WEAK_RECORD = /\b(?:invoice\s*#\s*\d{3,}|(?:has\s+)?shipped|(?:was|were|has been)\s+delivered|delivered\s+(?:via|on|today|order)|delivery\s+(?:confirmation|scheduled|notice|date))\b/i;
+const ORDER_RECORD_NEGATION = /\b(?:no|not|without|never|isn'?t|is not|aren'?t|are not|wasn'?t|was not|weren'?t|were not|don'?t|do not|doesn'?t|does not|haven'?t|have not|hasn'?t|has not)\b(?:\s+\w+){0,4}\s+(?:an?\s+|the\s+|any\s+|our\s+|my\s+)?(?:purchase\s+order|orders?|invoices?|shipping|shipments?)\b/gi;
+
+const ORDER_TERM = /^(?:orders?|invoices?|invoiced|shipping|shipments?|shipped|ships|ship|deliver(?:y|ed|ies)|tracking|purchase)$/;
+
+function subjectHit(hay: string, subject: string[]): boolean {
+  if (!subject.length) return true;
+  const lower = hay.toLowerCase();
+  return subject.some((term) => new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lower));
+}
+
+/**
+ * True when this text is an order, invoice, or shipping record for the subject.
+ * A Month in Review can mention the menu board in one sentence and "catering invoices"
+ * in another; those do not combine into an order record. A strong marker may use the
+ * document title ("Menu board order confirmation" + "Your order #MB-204 is complete").
+ */
+export function hasOrderRecordText(text: string, subjectTerms: string[] = []): boolean {
+  const raw = String(text || "");
+  const nl = raw.indexOf("\n");
+  const title = nl >= 0 ? raw.slice(0, nl) : "";
+  const body = nl >= 0 ? raw.slice(nl + 1) : raw;
+  const subject = subjectTerms.map((t) => t.toLowerCase()).filter((t) => t.length > 2 && !ORDER_TERM.test(t));
+  const titleHas = subjectHit(title, subject);
+  const sentences = `${title}\n${body}`.split(/(?<=[.!?\n])\s+/);
+  for (const sentence of sentences) {
+    ORDER_RECORD_NEGATION.lastIndex = 0;
+    const cleaned = sentence.replace(ORDER_RECORD_NEGATION, " ");
+    const strong = STRONG_RECORD.test(cleaned);
+    const weak = WEAK_RECORD.test(cleaned);
+    if (!strong && !weak) continue;
+    if (!subject.length || subjectHit(sentence, subject) || (strong && titleHas)) return true;
+  }
+  return false;
 }
