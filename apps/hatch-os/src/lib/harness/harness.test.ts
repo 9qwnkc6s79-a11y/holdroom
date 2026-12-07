@@ -240,7 +240,7 @@ test("email_draft tool call and plain-text fallback produce an editable EmailDra
   assert.equal(s2.phase, "done");
   assert.equal(s2.answer, "");
   assert.equal(s2.emailDraft?.to, "robert@lnssigns.test");
-  assert.match(s2.emailDraft?.body || "", /Checking in on Monday/);
+  assert.match(s2.emailDraft?.body || "", /following up on the monument sign/i);
   assert.ok(!/Would you like me to send/i.test(s2.emailDraft?.body || ""));
 });
 

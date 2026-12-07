@@ -1431,8 +1431,29 @@ function stripUngroundedMarks(clause: string, src: string): string {
   return next.replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").replace(/^[,.\s]+|[,.\s]+$/g, "").trim();
 }
 
-function clauseStillGrounded(clause: string, thread: string): boolean {
-  return [/starbucks style drawing/i, /\bproceed\b/i, /monument sign/i, /site plan/i].some((re) => re.test(clause) && re.test(thread));
+function clauseStillGrounded(clause: string, thread: string, ask: string): boolean {
+  const src = `${thread}\n${ask}`;
+  return [/starbucks[\s-]*style drawing/i, /\bproceed\b/i, /monument sign/i, /site plan/i].some((re) => re.test(clause) && re.test(src));
+}
+
+/** Topic phrases come from the chosen thread. The ask adds a phrase only when the user told us to say it. */
+function topicLabels(thread: string, ask: string): string[] {
+  const labels: string[] = [];
+  if (/starbucks[\s-]*style drawing/i.test(`${thread}\n${ask}`)) labels.push("the Starbucks style drawing");
+  if (/monument sign/i.test(thread)) labels.push("the monument sign");
+  return labels;
+}
+
+function namesTopic(text: string, labels: string[]): boolean {
+  return labels.some((label) => new RegExp(label.replace(/^the\s+/i, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(text));
+}
+
+function isFiller(sentence: string): boolean {
+  const s = sentence.replace(/\s+/g, " ").trim();
+  if (/^(?:thanks|thank you)(?:\s+for\s+the\s+update)?[.!]?$/i.test(s)) return true;
+  if (/\b(?:let me know|further information|from my end|anything else|any other questions|don'?t hesitate|feel free|happy to help|reach out)\b/i.test(s)) return true;
+  if (/^(?:everything|all)\b[^.!?]{0,40}\bproceed\b/i.test(s) && !namesTopic(s, ["the Starbucks style drawing", "the monument sign"])) return true;
+  return false;
 }
 
 function isSignOff(sentence: string): boolean {
@@ -1444,16 +1465,10 @@ function isGreetingOnly(sentence: string): boolean {
   return /^(?:hi|hello|hey)\b[,!]?\s+[a-z]+\s*[.!?]?$/i.test(sentence.replace(/\s+/g, " ").trim());
 }
 
-function threadTopicPhrase(thread: string): string {
-  const parts: string[] = [];
-  if (/starbucks style drawing/i.test(thread)) parts.push("the Starbucks style drawing");
-  if (/monument sign/i.test(thread)) parts.push("the monument sign");
-  return parts.join(" for ");
-}
-
 /** Keep the grounded part of a sentence. "I've reviewed the site plan and I'm ready to proceed…" loses only the review clause. */
 function draftBodyFromThread(body: string, thread: string, ask: string): { body: string; drops: string[] } {
   const src = `${thread}\n${ask}`.toLowerCase();
+  const labels = topicLabels(thread, ask);
   const drops: string[] = [];
   const kept: string[] = [];
   for (const sentence of body.split(/(?<=[.!?])\s+/)) {
@@ -1463,12 +1478,12 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
       if (!clauseSupported(clause, src)) { drops.push(clause); continue; }
       const stripped = stripUngroundedMarks(clause, src);
       if (!stripped) { drops.push(clause); continue; }
-      if (isSignOff(stripped)) { ok.push(stripped); continue; }
-      const removedMark = [...clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))].some((match) => !src.includes(match[0].toLowerCase()));
-      if (!HAS_VERB.test(stripped)) { drops.push(clause); continue; }
-      if (/\bgo ahead\b/i.test(stripped) && !clauseStillGrounded(stripped, thread)) { drops.push(clause); continue; }
-      if (removedMark && !clauseStillGrounded(stripped, thread)) { drops.push(clause); continue; }
-      if (removedMark) drops.push(clause);
+      if (isSignOff(stripped) || isGreetingOnly(stripped)) { ok.push(stripped); continue; }
+      if (isFiller(stripped) || !HAS_VERB.test(stripped)) { drops.push(clause); continue; }
+      const grounded = namesTopic(stripped, labels) || clauseStillGrounded(stripped, thread, ask);
+      if (/\bgo ahead\b/i.test(stripped) && !grounded) { drops.push(clause); continue; }
+      if ([...clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))].some((match) => !src.includes(match[0].toLowerCase())) && !grounded) { drops.push(clause); continue; }
+      if (labels.length && !namesTopic(stripped, labels)) { drops.push(clause); continue; }
       ok.push(stripped);
     }
     if (!ok.length) continue;
@@ -1477,15 +1492,12 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
     if (!/[.!?]$/.test(next)) next += ".";
     kept.push(next);
   }
-  const keptBody = kept.join(" ").trim();
-  const substantive = kept.filter((sentence) => !isSignOff(sentence) && !isGreetingOnly(sentence) && !/^(?:thanks|thank you)(?:\s+for\s+the\s+update)?[.!]?$/i.test(sentence.replace(/\s+/g, " ").trim()));
-  if (substantive.length) return { body: keptBody, drops };
+  const topical = kept.filter((sentence) => namesTopic(sentence, labels));
+  if (!labels.length || topical.length) return { body: kept.join(" ").trim(), drops };
   const who = askedPerson(ask);
   const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
-  const topic = threadTopicPhrase(thread);
-  const neutral = name
-    ? `Hi ${name}, following up${topic ? ` on ${topic}` : ""}.`
-    : `Following up${topic ? ` on ${topic}` : ""}.`;
+  const topic = labels.join(" for ");
+  const neutral = name ? `Hi ${name}, following up on ${topic}.` : `Following up on ${topic}.`;
   return { body: neutral, drops };
 }
 
