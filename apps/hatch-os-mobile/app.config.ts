@@ -18,7 +18,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   backgroundColor: "#FBFBFD",
   ios: {
     bundleIdentifier: "ai.hatchsystems.os",
-    buildNumber: "9",
+    buildNumber: "10",
     supportsTablet: false,
     infoPlist: {
       CFBundleDisplayName: "Hatch OS",
