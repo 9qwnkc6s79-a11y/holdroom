@@ -157,7 +157,7 @@ export function analyzeIntent(
   const driveCalendar = /\b(?:social|content|editorial|marketing|posting|campaign|promo|holiday)(?:\s+media)?\s+calendar\b/.test(lower);
   let kind: IntentKind = "chat";
   if (/\b(up to speed|catch me up|status|where (are|do) we|where.*stand|what'?s? (going on|happening|the latest|new)|latest on|update on|any (news|word|update)|recap|summar|brief me|rundown|lowdown|progress)\b/.test(lower)) kind = "status_brief";
-  else if (/\b(draft|write|reply|respond|follow up|followup|send)\b.{0,40}\b(email|reply|response|note|him|her|them|back)\b/.test(lower) || /^(reply|respond)\b/.test(lower)) kind = "draft_reply";
+  else if (!/\b(?:did|have|has)\s+(?:i|we|you|he|she)\s+send\b/.test(lower) && (/\b(draft|write|reply|respond|follow up|followup|send)\b.{0,40}\b(email|reply|response|note|him|her|them|back)\b/.test(lower) || /^(reply|respond)\b/.test(lower))) kind = "draft_reply";
   else if (!driveCalendar && /\b(cal|calendar|schedule|meeting|meetings|appointment|free|busy|available|availability|when am i|whats on|what's on)\b/.test(lower)) kind = "schedule";
   else if (driveCalendar || /\b(find|where is|wheres|look up|lookup|pull up|did .{1,30} (send|say|reply|email)|what did|who (sent|said|is)|do (i|we) have|search|dig up|locate|the (pdf|doc|contract|quote|invoice|email|file))\b/.test(lower)) kind = "find";
 
@@ -317,7 +317,7 @@ export function analyzeIntent(
   let sources: SourceKind[] = [];
   const wantsFiles = driveCalendar || /\b(drive|onedrive|doc|docs|document|file|files|pdf|spreadsheet|sheet|deck|contract|drawing|drawings|rendering|proof|plans)\b/.test(lower);
   const wantsMail = /\b(email|emails|mail|inbox|gmail|outlook|said|say|sent|send|reply|replied|wrote|heard)\b/.test(lower);
-  if (kind === "status_brief") sources = ["mail", "files", "library"];
+  if (kind === "status_brief") sources = ["mail", "files", "library", ...(/\b(?:sign|visit|meet)\b/.test(lower) ? (["calendar"] as SourceKind[]) : [])];
   else if (kind === "find") sources = wantsFiles && !wantsMail ? ["files", "library", "mail"] : ["mail", "files", "library"];
   else if (kind === "draft_reply") sources = ["mail", "library"];
   else if (kind === "schedule") sources = ["calendar", ...(entities.some((e) => e.kind === "person") ? (["mail"] as SourceKind[]) : [])];

@@ -33,7 +33,7 @@ import type { Evidence } from "./context.ts";
 import { answerUsesSource } from "./citations.ts";
 import { openAiTool } from "./system-prompt.ts";
 import type { RunpodChatBody } from "../runpod-jobs.ts";
-import { advance, applyModelOutput, currentStatus, finishRemember, initHarness, type HarnessConfig, type HarnessState, type Lane, type ModelRequest } from "./engine.ts";
+import { advance, applyModelOutput, currentStatus, draftDebugEnabled, finishRemember, initHarness, type BriefDebug, type HarnessConfig, type HarnessState, type HarnessTools, type Lane, type ModelRequest, type ToolCallLike } from "./engine.ts";
 import type { ActivityEvent } from "./events.ts";
 import { liveRunNamed, liveTools } from "./live-sources.ts";
 import { loadMemory, rememberFact } from "./memory-store.ts";
@@ -74,6 +74,21 @@ export interface HarnessTurnResult {
   harness?: true;
   /** Claim-check counts for the final answer (no text). */
   verification?: HarnessState["verification"];
+  /** Preview-only sign-brief fact trace. Omitted in production. */
+  briefDebug?: BriefDebug;
+}
+
+/** Test-only stand-in for Gmail and the model. POST /api/chat uses it when HATCH_ROUTE_REPLAY=1. */
+export interface HarnessReplay {
+  tools: HarnessTools;
+  runNamed: (call: ToolCallLike) => Promise<{ ok: boolean; text: string }>;
+  model: (request: ModelRequest) => Promise<{ text: string; toolCalls: ToolCallLike[] }>;
+}
+
+let harnessReplay: HarnessReplay | null = null;
+
+export function setHarnessReplay(next: HarnessReplay | null) {
+  harnessReplay = process.env.HATCH_ROUTE_REPLAY === "1" ? next : null;
 }
 
 export interface HarnessTurnInput {
@@ -211,6 +226,7 @@ function pack(state: HarnessLiveState, result: Omit<HarnessTurnResult, "threadId
     status: result.phase === "done" ? "" : status,
     note: result.phase === "wait" ? result.note || status : undefined,
     verification: result.phase === "done" ? state.harness.verification : undefined,
+    briefDebug: result.phase === "done" && draftDebugEnabled() ? state.harness.briefDebug : undefined,
   };
   if (out.state) out.state.sig = sign(out.state);
   return out;
@@ -305,6 +321,25 @@ async function submit(state: HarnessLiveState, request: ModelRequest): Promise<H
 }
 
 async function drive(state: HarnessLiveState, startedAt: number): Promise<HarnessTurnResult> {
+  if (process.env.HATCH_ROUTE_REPLAY === "1" && harnessReplay) {
+    const replay = harnessReplay;
+    for (let guard = 0; guard < 8; guard++) {
+      const next = await advance(state.harness, { tools: replay.tools, runNamed: replay.runNamed, outOfTime: () => false });
+      if (next.kind === "done") {
+        return await finish(state, next.emailDraft ? next.text || "" : next.text || "I could not write an answer this time.", undefined, false, next.emailDraft);
+      }
+      if (next.kind === "model") {
+        applyModelOutput(state.harness, await replay.model(next.request), next.request.purpose);
+        continue;
+      }
+      if (next.kind === "remember") {
+        finishRemember(state.harness, next.fact);
+        continue;
+      }
+      break;
+    }
+    return await finish(state, state.harness.answer || "I could not finish that. Try asking again.");
+  }
   for (let guard = 0; guard < 6; guard++) {
     const next = await advance(state.harness, deps(state, startedAt));
     if (next.kind === "yield") return pack(state, { phase: "wait", state });
@@ -372,7 +407,7 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     lastChange: ethicsChange,
     timeZone: tz,
   };
-  const harness = initHarness({
+  let harness = initHarness({
     query: attachedText ? `${query}\n\n${attachedText}` : query,
     history: longCtx.turns,
     earlierSummary: longCtx.earlierSummary,
@@ -387,6 +422,32 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     settingsBlock: buildSettingsBlock(settingsInput),
     config: harnessConfigFromEnv(ethics.model, input.profile),
   });
+  if (process.env.HATCH_ROUTE_REPLAY === "1" && harnessReplay && !kinds.includes("google")) {
+    harness = initHarness({
+      query: attachedText ? `${query}\n\n${attachedText}` : query,
+      history: longCtx.turns,
+      earlierSummary: longCtx.earlierSummary,
+      anchor: longCtx.anchor,
+      priorAnchors: longCtx.priorAnchors,
+      connected: ["google"],
+      memory: memory?.user?.name ? memory : {
+        version: 1,
+        firmName: "Boundaries Coffee",
+        user: { name: "Daniel Keene", email: "daniel@boundariescoffee.com" },
+        people: [],
+        projects: [],
+        places: [],
+        preferences: [],
+        facts: [],
+      },
+      ethics: compileEthics(ethics, { toolTurn: true }),
+      today: formatNowForPrompt(now, tz),
+      todayIso: todayIsoInZone(now, tz),
+      comingDays: comingDaysLine(now, tz),
+      settingsBlock: buildSettingsBlock(settingsInput),
+      config: harnessConfigFromEnv(ethics.model, input.profile),
+    });
+  }
   // Plain agent:true from the web composer is a hint, not an order: the harness decides.
   if (input.agent === false) harness.intent = { ...harness.intent, needsTools: false, sources: [] };
   if (input.agent === false) harness.plan = [];

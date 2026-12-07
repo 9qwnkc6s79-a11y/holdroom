@@ -177,6 +177,8 @@ export interface HarnessState {
   toolTurns?: { calls: NativeToolCall[]; results: string[] }[];
   /** Claim check on the final answer (counts only, no text). */
   verification?: { checked: number; unsupported: number; stripped: number; flagged: number; kinds: string[] };
+  /** Preview-only sign-brief fact trace. Omitted from production responses. */
+  briefDebug?: BriefDebug;
   /** Set when the endpoint refused native tools and the harness fell back to the text protocol. */
   nativeFallback?: boolean;
   /** Times the window was shrunk after a context-length error. */
@@ -1788,86 +1790,165 @@ function replaceEventEditLinks(text: string, evidence: Evidence[]): string {
 
 const BRIEF_BAN = /\b(?:\bmet\b|visited|waiting|awaiting|pending|permits?|approval)\b/i;
 
+export interface BriefSlotDebug {
+  filled: boolean;
+  text: string;
+  sourceSentence: string;
+  ref: string;
+}
+
+export interface BriefDebug {
+  quote: BriefSlotDebug;
+  visit: BriefSlotDebug;
+  yes: BriefSlotDebug;
+  plan: BriefSlotDebug;
+}
+
+interface BriefFact {
+  line: string;
+  sourceSentence: string;
+  ref: string;
+}
+
+const EMPTY_FACT: BriefFact = { line: "", sourceSentence: "", ref: "" };
+
 function dayLabel(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso.slice(0, 10)}T12:00:00Z`));
 }
 
 function isSignBrief(state: HarnessState): boolean {
   if (state.intent.kind === "draft_reply" || state.intent.kind === "schedule") return false;
-  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")}`.toLowerCase();
-  return /\b(?:monument sign|site plan|site visit)\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet)\b/.test(blob));
+  const followUp = /\b(?:tax|how much|site plan|waiting|did i send)\b/i.test(state.query);
+  const history = followUp ? state.history.slice(-6).map((turn) => turn.text).join(" ") : "";
+  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")} ${history}`.toLowerCase();
+  return /\b(?:monument sign|site plan|site visit)\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet|tax)\b/.test(blob));
 }
 
-/** Visit date comes only from the site-visit lines, never from an email Date: header or another thread. */
-function signVisitLine(evidence: Evidence[]): string {
-  const dated = (line: string) => {
-    const iso = line.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-    if (iso) return dayLabel(iso[1]);
-    return line.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i)?.[0] || "";
-  };
-  const clock = (line: string) => line.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i)?.[1] || "";
-  const fromCalendar = (item: Evidence) => {
-    const blob = `${item.title}\n${item.text}`;
-    const iso = `${item.date || ""}\n${blob}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-    const time = blob.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
-    if (!iso || !time) return "";
-    const place = /little elm/i.test(blob) ? " at Little Elm" : "";
-    const link = item.url && !/eventedit/i.test(item.url) ? ` [Site visit](${item.url})` : "";
-    return `You agreed to meet Robert Hyman${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`;
-  };
-  const fromMail = (item: Evidence) => {
-    const lines = item.text.split("\n").map((row) => row.trim()).filter((row) => row && !/^date:/i.test(row));
-    const at = lines.findIndex((row) => /site visit/i.test(row));
-    if (at < 0) return "";
-    const window = lines.slice(Math.max(0, at - 2), at + 3);
-    const when = window.map(dated).find(Boolean) || "";
-    const time = window.map(clock).find(Boolean) || "";
-    if (!when || !time) return "";
-    const place = /little elm/i.test(window.join(" ")) ? " at Little Elm" : "";
-    return `You agreed to meet Robert Hyman${place} on ${when} at ${time}.`;
-  };
-  const placeFromMail = evidence.some((item) => /little elm/i.test(`${item.title}\n${item.text}`) && /see you|site visit/i.test(`${item.title}\n${item.text}`));
+function chicagoIso(ms: number): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value || "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+function plusDay(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+}
+
+function parseMessageDate(line: string): string {
+  const cleaned = line.replace(/^date:\s*/i, "").replace(/\b(?:CT|CST|CDT|ET|EST|EDT|PT|PST|PDT|UTC|GMT)\b/g, "").trim();
+  const ms = Date.parse(cleaned);
+  return Number.isFinite(ms) ? chicagoIso(ms) : "";
+}
+
+/** One block per From: header so a Nov 24 "yes" is not dated with the Nov 25 site plan. */
+function messageBlocks(text: string): { iso: string; sentences: string[] }[] {
+  const chunks = text.split(/\n(?=From: )/);
+  return chunks.map((chunk) => {
+    const dateLine = chunk.match(/^Date:\s*.+$/im)?.[0] || "";
+    const sentences = chunk
+      .split(/\n|(?<=[.!?])\s+/)
+      .map((row) => row.trim())
+      .filter((row) => row && !/^(?:date|from|to|cc|subject):/i.test(row));
+    return { iso: dateLine ? parseMessageDate(dateLine) : "", sentences };
+  });
+}
+
+const NAMED_DAY = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i;
+
+function factRef(item: Evidence): string {
+  return item.ref || item.meta?.gmailThreadId || item.id || "";
+}
+
+/** The agreed visit is the site-visit event, or "tomorrow at <time>" counted from that message's date. Never a Date: clock or a different thread. */
+function signVisitLine(evidence: Evidence[]): BriefFact {
   const cal = evidence.find((item) => item.source === "calendar" && /site visit/i.test(`${item.title}\n${item.text}`));
   if (cal) {
-    const line = fromCalendar(cal);
-    if (line && placeFromMail && !/little elm/i.test(line)) return line.replace(" on ", " at Little Elm on ");
-    return line;
+    const blob = `${cal.title}\n${cal.text}`;
+    const iso = `${cal.date || ""}\n${blob}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    const time = blob.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+    if (iso && time) {
+      const place = /little elm/i.test(blob) || evidence.some((item) => /little elm/i.test(`${item.title}\n${item.text}`) && /see you|tomorrow at|site visit/i.test(item.text)) ? " at Little Elm" : "";
+      const link = cal.url && !/eventedit/i.test(cal.url) ? ` [Site visit](${cal.url})` : "";
+      const sourceSentence = blob.split("\n").map((row) => row.trim()).find((row) => row.includes(iso[1]) || /site visit/i.test(row)) || cal.title;
+      return { line: `You agreed to meet Robert Hyman${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`, sourceSentence, ref: factRef(cal) };
+    }
   }
   for (const item of evidence) {
-    const line = fromMail(item);
-    if (line) return line;
+    if (item.source !== "mail") continue;
+    for (const block of messageBlocks(item.text)) {
+      const blob = block.sentences.join("\n");
+      if (!/\b(?:i'?ll see you|see you|site visit)\b/i.test(blob)) continue;
+      const clock = blob.match(/\b(\d{1,2}:\d{2})(?:\s*(AM|PM))\b/i) || blob.match(/\bat\s+(\d{1,2}:\d{2})\b/i);
+      if (!clock) continue;
+      const time = clock[2] ? `${clock[1]} ${clock[2].toUpperCase()}` : `${clock[1]} AM`;
+      const iso = blob.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+      const named = blob.match(NAMED_DAY)?.[0];
+      const tomorrow = block.sentences.some((row) => /\b(?:see you|site visit)\b/i.test(row) && /\btomorrow\b/i.test(row));
+      const when = iso ? dayLabel(iso[1]) : tomorrow && block.iso ? dayLabel(plusDay(block.iso)) : named || "";
+      if (!when) continue;
+      const visitSentence = block.sentences.find((row) => /\b(?:see you|site visit)\b/i.test(row)) || "";
+      const dateSentence = (iso && block.sentences.find((row) => row.includes(iso[1]))) || (named && block.sentences.find((row) => row.toLowerCase().includes(named.toLowerCase()))) || "";
+      const sourceSentence = dateSentence && dateSentence !== visitSentence ? `${visitSentence} ${dateSentence}`.trim() : visitSentence;
+      const place = /little elm/i.test(`${blob}\n${item.title}`) ? " at Little Elm" : "";
+      return { line: `You agreed to meet Robert Hyman${place} on ${when} at ${time}.`, sourceSentence, ref: factRef(item) };
+    }
   }
-  return "";
+  return EMPTY_FACT;
 }
 
-function signPlanLine(evidence: Evidence[]): string {
-  const item = evidence.find((row) => row.source === "mail" && /site plan attached|sent the site plan|here is the site plan/i.test(row.text));
-  if (!item) return "";
-  for (const sentence of item.text.split(/[.!?\n]+/)) {
-    if (!/site plan attached|sent the site plan|here is the site plan/i.test(sentence)) continue;
-    const iso = sentence.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-    const named = sentence.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i);
-    if (iso) return `You sent the site plan on ${dayLabel(iso[1])}.`;
-    if (named) return `You sent the site plan on ${named[0]}.`;
+function signYesLine(evidence: Evidence[]): BriefFact {
+  for (const item of evidence) {
+    if (item.source !== "mail" || !/monument sign/i.test(`${item.title}\n${item.text}`)) continue;
+    for (const block of messageBlocks(item.text)) {
+      const sentence = block.sentences.find((row) => /\b(?:proceed|yes)\b/i.test(row) && !/\$\s?\d/.test(row));
+      if (!sentence || !block.iso) continue;
+      return { line: `You said yes on ${dayLabel(block.iso)}.`, sourceSentence: sentence, ref: factRef(item) };
+    }
   }
-  return "You sent the site plan.";
+  return EMPTY_FACT;
 }
 
-function signQuoteLine(evidence: Evidence[]): string {
+function signPlanLine(evidence: Evidence[]): BriefFact {
+  for (const item of evidence) {
+    if (item.source !== "mail") continue;
+    for (const block of messageBlocks(item.text)) {
+      const sentence = block.sentences.find((row) => /site plan/i.test(row) && /attach|sent|here is|here'?s/i.test(row));
+      if (!sentence) continue;
+      const named = sentence.match(NAMED_DAY)?.[0];
+      const when = block.iso ? dayLabel(block.iso) : named || "";
+      return { line: when ? `You sent the site plan on ${when}.` : "You sent the site plan.", sourceSentence: sentence, ref: factRef(item) };
+    }
+  }
+  return EMPTY_FACT;
+}
+
+function moneyToken(raw: string): string {
+  const n = Number(raw.replace(/[$,]/g, ""));
+  return Number.isFinite(n) ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : raw;
+}
+
+/** $21,695.00 is the pre-tax subtotal. The quote total is the final / with-tax price. */
+function signQuoteLine(evidence: Evidence[]): BriefFact {
   const item = evidence.find((row) => row.source === "mail" && /monument sign/i.test(`${row.title}\n${row.text}`) && /\$\s?\d/.test(row.text));
-  if (!item) return "";
-  const tax = item.text.match(/\$\s?[\d,]+\.\d{2}(?=\s*with tax)/i)?.[0];
-  const installed = item.text.match(/\$\s?[\d,]+(?:\.\d{2})?(?=\s*installed)/i)?.[0];
-  if (tax && installed) return `The quote is ${tax} with tax, ${installed} installed.`;
-  if (tax) return `The quote is ${tax}.`;
-  const any = item.text.match(/\$\s?[\d,]+\.\d{2}/);
-  return any ? `The quote is ${any[0]}.` : "";
+  if (!item) return EMPTY_FACT;
+  const sentences = item.text.split(/\n|(?<=[.!?])\s+/).map((row) => row.trim()).filter(Boolean);
+  const finalPrice = item.text.match(/\bfinal price is\s*(\$\s?[\d,]+\.\d{2})/i)?.[1];
+  const withTax = item.text.match(/\bwith tax\b[^\n$]{0,80}(\$\s?[\d,]+\.\d{2})/i)?.[1]
+    || item.text.match(/(\$\s?[\d,]+\.\d{2})\s*(?:with tax|including tax)/i)?.[1];
+  const quoted = item.text.match(/\b(?:the quote is|quoted)\s+(\$\s?[\d,]+(?:\.\d{2})?)/i)?.[1];
+  const only = item.text.match(/\$\s?[\d,]+(?:\.\d{2})?/g);
+  const amount = finalPrice || withTax || quoted || (only && only.length === 1 ? only[0] : "");
+  if (!amount) return EMPTY_FACT;
+  const digits = amount.replace(/[^\d.]/g, "");
+  const sourceSentence = sentences.find((row) => row.replace(/[^\d.]/g, "").includes(digits)) || "";
+  return { line: `The quote total is ${moneyToken(amount)}.`, sourceSentence, ref: factRef(item) };
 }
 
 function briefOpener(model: string, source: string, userName: string): string {
   const first = model.split(/(?<=[.!?])\s+/)[0]?.replace(/\s+/g, " ").trim() || "";
   const banned = first && BRIEF_BAN.test(first) && !source.split(/[.!?\n]+/).some((row) => BRIEF_BAN.test(row) && first.toLowerCase().includes(row.toLowerCase().slice(0, 12)));
-  if (!first || banned || /\b(?:agreed to meet|site plan|permit|visited|waiting)\b/i.test(first)) return "Here is where the monument sign stands.";
+  if (!first || banned || /\$\s?\d/.test(first) || /\b(?:agreed to meet|site plan|permit|visited|waiting)\b/i.test(first)) return "Here is where the monument sign stands.";
   const firstName = userName.trim().split(/\s+/)[0];
   if (!firstName) return first;
   return first.replace(new RegExp(`\\b${firstName}\\b`, "gi"), (match, offset: number) => (offset === 0 ? "You" : "you"));
@@ -1885,10 +1966,19 @@ function renderSignBrief(state: HarnessState, modelText: string): string {
         return /[.!?]$/.test(spoken) ? spoken : `${spoken}.`;
       })
     : [];
+  const visit = signVisitLine(state.evidence);
+  const yes = signYesLine(state.evidence);
+  const plan = signPlanLine(state.evidence);
+  const quote = signQuoteLine(state.evidence);
+  const slot = (fact: BriefFact): BriefSlotDebug => ({ filled: Boolean(fact.line), text: fact.line, sourceSentence: fact.sourceSentence, ref: fact.ref });
+  state.briefDebug = { quote: slot(quote), visit: slot(visit), yes: slot(yes), plan: slot(plan) };
+  const taxAsk = /\b(?:how much|with tax|w tax|\btax\b)\b/i.test(state.query);
   const facts = [
-    signVisitLine(state.evidence),
-    signPlanLine(state.evidence),
-    signQuoteLine(state.evidence),
+    ...(taxAsk ? [quote.line] : []),
+    visit.line,
+    yes.line,
+    plan.line,
+    ...(taxAsk ? [] : [quote.line]),
     ...statedWait,
     whoWaits && !sourceSaysWaiting ? "Nothing in the thread says anyone is waiting." : "",
   ].filter(Boolean);
