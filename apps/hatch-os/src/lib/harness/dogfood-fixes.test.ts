@@ -1556,3 +1556,60 @@ test("a sign brief omits next steps the sources do not state and keeps one dated
   assert.equal((answer.match(/site plan was already sent/gi) || []).length, 1);
   assert.doesNotMatch(answer, /permit|awaiting|manufactur|installation|next step|create a drawing|needs to review/i);
 });
+
+test("a sign-off alone does not block the topic fallback, and 'as discussed' does not drop a proceed sentence", async () => {
+  const quote = "1a20de84a50e3ce0";
+  const self = "daniel@boundariescoffee.com";
+  const robert = "robert@lnssigns.com";
+  const thread = `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>\nPlease proceed with the Starbucks style drawing for the monument sign.`;
+  const run = (body: string) => {
+    const state = initHarness({ query: "draft a reply to robert about the sign", connected: ["google"], todayIso: "2026-12-06" });
+    return runToCompletion(state, {
+      tools: {
+        async search(source: SourceKind) {
+          if (source !== "mail") return { ok: true, hits: [] };
+          return { ok: true, hits: [{ title: "Quote For Monument Sign-Little Elm", ref: `g0:${quote}`, date: "2025-11-25T16:30:00Z", from: `Robert Hyman <${robert}>`, replyTo: robert, headers: `From: Robert Hyman <${robert}>\nTo: Daniel Keene <${self}>`, accountEmail: self, snippet: "Starbucks style drawing" }] };
+        },
+        async read() {
+          return { ok: true, title: "Quote For Monument Sign-Little Elm", date: "2025-11-25T16:30:00Z", text: thread, meta: { gmailThreadId: quote, threadRef: `g0:${quote}`, replyToEmail: robert, accountEmail: self, subject: "Quote For Monument Sign-Little Elm" } };
+        },
+      },
+      runNamed: async () => { throw new Error("drafts are built in the harness"); },
+      model: async () => ({ text: "", toolCalls: [{ name: "email_draft", arguments: { to: robert, subject: "Re: Quote For Monument Sign-Little Elm", thread_ref: quote, body } }] }),
+    });
+  };
+  const phone = await run("Please proceed with the Starbucks style drawing as discussed.\n\nBest regards,\nDaniel.");
+  assert.match(phone.emailDraft?.body || "", /proceed with the Starbucks style drawing/i);
+  assert.doesNotMatch(phone.emailDraft?.body || "", /as discussed/i);
+  const onlySignOff = await run("Best regards,\nDaniel.");
+  assert.match(onlySignOff.emailDraft?.body || "", /Starbucks style drawing/);
+  assert.match(onlySignOff.emailDraft?.body || "", /monument sign/);
+  assert.doesNotMatch(onlySignOff.emailDraft?.body || "", /best regards/i);
+});
+
+test("live sign-brief turns drop 'is waiting for', keep Nov 25 once, and do not repeat the site plan", async () => {
+  const source = "Robert Hyman: I'll see you tomorrow at 10:30 at Little Elm.\nNov 25\n10:30 AM–11:30 AM\nSite visit with Robert Hyman at Little Elm\nDaniel: Proceed. Site plan attached.";
+  const run = (query: string, text: string) => {
+    const state = initHarness({ query, connected: ["google"], todayIso: "2026-12-06" });
+    state.userName = "Daniel Keene";
+    state.plan = [];
+    state.evidence.push({ id: "m", source: "mail", title: "Quote For Monument Sign-Little Elm", text: source, score: 0.9 });
+    return runToCompletion(state, {
+      tools: { async search() { return { ok: true, hits: [] }; }, async read() { return { ok: true, text: "" }; } },
+      runNamed: async () => { throw new Error("no tools"); },
+      model: async () => ({ text, toolCalls: [] }),
+    });
+  };
+  const turn2 = await run("what is the next step on the monument sign", "Daniel provided the site plan on Nov 24 and is waiting for Robert to proceed with the monument sign design and installation. They agreed to meet at Little Elm at 10:30.");
+  const turn2Text = turn2.text || "";
+  assert.doesNotMatch(turn2Text, /waiting for|is waiting|\bDaniel\b/i);
+  assert.match(turn2Text, /Nov 25/);
+  assert.equal((turn2Text.match(/agreed to meet/gi) || []).length, 1);
+  assert.equal((turn2Text.match(/site plan was already sent/gi) || []).length, 1);
+  const turn4 = await run("did the site plan go out", "Yes, you sent the site plan on Nov 25. They agreed to meet at Little Elm at 10:30. The site plan was already sent. They agreed to meet at Little Elm at 10:30.");
+  const turn4Text = turn4.text || "";
+  assert.equal((turn4Text.match(/agreed to meet/gi) || []).length, 1);
+  assert.equal((turn4Text.match(/site plan/gi) || []).length, 1);
+  assert.match(turn4Text, /Nov 25/);
+  assert.doesNotMatch(turn4Text, /you sent the site plan/i);
+});

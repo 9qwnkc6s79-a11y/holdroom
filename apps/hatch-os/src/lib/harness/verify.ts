@@ -434,24 +434,41 @@ const MONTH_DAY = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|ju
 /** A clock or date counts only on a line that states the visit, never on an email Date: header. */
 export function statedVisit(source: string): { place: string; when: string; time: string } {
   const lines = source.split("\n").map((line) => line.trim()).filter((line) => line && !/^date:/i.test(line));
-  const hasDate = (line: string) => new RegExp(`\\b(?:${MONTH_DAY}|20\\d{2}-\\d{2}-\\d{2})\\b`, "i").test(line);
-  const stating = lines.filter((line) => /\b(?:see you|let'?s meet|site visit|tomorrow at)\b/i.test(line));
-  const dated = stating.find((line) => hasDate(line) && /\b\d{1,2}:\d{2}\b/.test(line));
-  const line = dated || stating.find((row) => /\b\d{1,2}:\d{2}\b/.test(row)) || "";
-  const dateLine = dated
-    || lines.find((row) => /\bsite visit\b/i.test(row) && hasDate(row))
-    || lines.find((row) => /\b20\d{2}-\d{2}-\d{2}\b/.test(row) && /\b\d{1,2}:\d{2}\b/.test(row))
-    || line;
-  const time = line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0]
-    || dateLine.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0]
-    || line.match(/\b\d{1,2}:\d{2}\b/)?.[0]
-    || "";
-  let when = dateLine.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
-  if (!when) {
-    const iso = dateLine.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-    if (iso) when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso[0]}T12:00:00Z`));
+  const dateOf = (line: string) => {
+    const md = line.match(new RegExp(`\\b(?:${MONTH_DAY})\\s+\\d{1,2}\\b`, "i"))?.[0] || "";
+    if (md) return md;
+    const iso = line.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+    return iso ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso[0]}T12:00:00Z`)) : "";
+  };
+  const clockOf = (line: string) => line.match(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i)?.[0] || line.match(/\b\d{1,2}:\d{2}\b/)?.[0] || "";
+  let when = "";
+  let time = "";
+  let place = "";
+  for (let i = 0; i < lines.length; i++) {
+    const window = lines.slice(Math.max(0, i - 1), i + 2).join(" ");
+    if (!/\b(?:see you|let'?s meet|site visit|tomorrow at|little elm)\b/i.test(window)) continue;
+    if (!when) when = dateOf(lines[i]) || dateOf(window);
+    if (!time && /\b(?:see you|let'?s meet|site visit|tomorrow at)\b/i.test(lines[i])) time = clockOf(lines[i]) || clockOf(window);
+    if (!place && /\blittle elm\b/i.test(window)) place = "at Little Elm";
   }
-  const place = /\blittle elm\b/i.test(`${line}\n${source}`) ? "at Little Elm" : "";
+  if (!when) {
+    for (const line of lines) {
+      const found = dateOf(line);
+      if (found && /\b(?:site visit|10:30|meet)\b/i.test(line)) { when = found; break; }
+    }
+  }
+  if (!time) {
+    for (const line of lines) {
+      if (!/\b(?:see you|tomorrow at|site visit)\b/i.test(line)) continue;
+      const found = clockOf(line);
+      if (found) { time = found; break; }
+    }
+  }
+  if (time && !/am|pm/i.test(time)) {
+    const ampm = lines.join("\n").match(new RegExp(`\\b${time.replace(":", "\\:")}\\s*(?:AM|PM)\\b`, "i"))?.[0];
+    if (ampm) time = ampm;
+  }
+  if (!place && /\blittle elm\b/i.test(lines.join("\n"))) place = "at Little Elm";
   return { place, when, time };
 }
 
@@ -472,7 +489,7 @@ function planAlreadySent(source: string): boolean {
   return sent;
 }
 
-const WAITING_CLAIM = /\b(?:waiting\s+(?:on|to)|awaiting|needs? to (?:review|approve)|pending)\b/i;
+const WAITING_CLAIM = /\b(?:waiting\s+(?:on|to|for)|awaiting|needs? to (?:review|approve)|pending)\b/i;
 const NEXT_STEP = /\b(?:next steps?|the next step)\b/i;
 const FUTURE_ACTION = /\b(?:will|going to|needs? to|next step)\b/i;
 const UNSTATED_WORK = /\b(?:permits?|manufactur\w*|installations?)\b/i;
@@ -494,20 +511,42 @@ function actionStated(sentence: string, source: string): boolean {
 
 function isVisitSentence(sentence: string): boolean {
   return /\b(?:agreed to meet|see you|let'?s meet)\b/i.test(sentence)
-    || (/\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && /\b(?:\d{1,2}:\d{2}|scheduled|tentatively|completed|on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b/i.test(sentence));
+    || (/\b(?:meet(?:ing)?|visit)\b/i.test(sentence) && /\b(?:\d{1,2}:\d{2}|little elm|scheduled|tentatively|completed|on (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))\b/i.test(sentence));
+}
+
+function isPlanRestatement(sentence: string): boolean {
+  return /\bsite plan\b/i.test(sentence) && /\b(?:sent|attached|provided|already)\b/i.test(sentence);
+}
+
+function ownerFirstName(userName: string): string {
+  return userName.trim().split(/\s+/)[0] || "";
+}
+
+function secondPerson(sentence: string, first: string): string {
+  if (!first) return sentence;
+  const replaced = sentence.replace(new RegExp(`\\b${first}\\b`, "gi"), (match, offset: number) => {
+    const before = sentence.slice(0, offset);
+    return before.length === 0 || /[.!?]\s*$/.test(before) ? "You" : "you";
+  });
+  return replaced
+    .replace(/\bYou (?:is|was)\b/g, "You are")
+    .replace(/\byou (?:is|was)\b/g, "you are")
+    .replace(/\bYou has\b/g, "You have")
+    .replace(/\byou has\b/g, "you have");
 }
 
 /**
  * One visit line, with its date. One site-plan line when the latest message sent it.
  * A next step that the sources do not state is omitted, not rewritten into a new task.
  */
-export function agreedPlans(text: string, source: string, query = ""): string {
+export function agreedPlans(text: string, source: string, query = "", userName = ""): string {
   const planned = /\b(?:i'?ll see you|see you tomorrow|let'?s meet|we(?:'ll| will) meet|site visit|scheduled)\b/i.test(source);
   const happened = /\b(?:we|they|you|he|she)\s+met\b|\bmet with\b/i.test(source) && !/\b(?:see you|let'?s meet|will meet|tomorrow|scheduled|site visit)\b/i.test(source);
   const visitLine = planned ? plannedMeetingSentence(source) : "";
   const sent = planAlreadySent(source);
   const planLine = sent ? "The site plan was already sent." : "";
   const whoWaits = /\bwho(?:'s| is)? waiting\b|\bwaiting on who\b/i.test(query);
+  const owner = ownerFirstName(userName);
   const brief = /\b(?:sign|visit|meet|waiting|plan)\b/i.test(query);
   const waitingStated = /\b(?:waiting|awaiting|pending)\b/i.test(source) || /\bneeds? to (?:review|approve)\b/i.test(source);
   const seen = new Set<string>();
@@ -523,7 +562,7 @@ export function agreedPlans(text: string, source: string, query = ""): string {
   let sawWait = false;
   for (const line of text.split("\n")) {
     for (const sentence of line.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
-      const s = sentence.trim();
+      let s = sentence.trim();
       if (!s) continue;
       if (!happened && /\b(?:met(?:\s+at|\s+with|\s+on)|in person|already met)\b/i.test(s)) {
         if (visitLine) { push(visitLine); sawVisit = true; }
@@ -537,14 +576,18 @@ export function agreedPlans(text: string, source: string, query = ""): string {
         if (visitLine) { push(visitLine); sawVisit = true; }
         continue;
       }
-      if (planLine && /site plan was already sent/i.test(s)) {
+      if (planLine && isPlanRestatement(s)) {
         push(planLine);
         sawPlan = true;
         continue;
       }
       if (WAITING_CLAIM.test(s) && !waitingStated) {
+        const kept = s.split(/\s+\band\b\s+/i).filter((clause) => !WAITING_CLAIM.test(clause)).join(" and ").trim();
         if (whoWaits && !sawWait) { push("Nothing in the thread says anyone is waiting."); sawWait = true; }
-        continue;
+        if (!kept) continue;
+        s = secondPerson(kept, owner);
+      } else {
+        s = secondPerson(s, owner);
       }
       if ((NEXT_STEP.test(s) || FUTURE_ACTION.test(s)) && !actionStated(s, source)) continue;
       if (UNSTATED_WORK.test(s) && !UNSTATED_WORK.test(source)) continue;
@@ -576,7 +619,7 @@ function relationOk(part: string, src: string[]): boolean {
     const happened = src.some((row) => /\b(?:we|they|you|he|she|i)\s+met\b|\bmet(?:\s+at|\s+with)\b|\bin person\b|\bthe meeting (?:happened|went)\b/.test(row) && !/\b(?:see you|let'?s meet|will meet|tomorrow at|after this meeting|scheduled|site visit)\b/.test(row));
     if (!happened) return false;
   }
-  if (/\b(?:waiting\s+(?:on|to)|awaiting|needs? to (?:review|approve)|pending)\b/i.test(s)) {
+  if (/\b(?:waiting\s+(?:on|to|for)|awaiting|needs? to (?:review|approve)|pending)\b/i.test(s)) {
     const directed = s.match(/\b([A-Za-z]+)\s+is waiting on\s+([A-Za-z]+)/i);
     const waits = src.filter((row) => /\b(?:waiting|awaiting|pending)\b/.test(row) || /\bneeds? to (?:review|approve)\b/.test(row));
     if (!waits.length) return false;

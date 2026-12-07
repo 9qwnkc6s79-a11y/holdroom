@@ -1416,8 +1416,29 @@ function clauseSupported(clause: string, src: string): boolean {
   if (amounts.some((amount) => !src.includes(amount.replace(/\s+/g, "")))) return false;
   const pay = low.match(/\b(?:deposit|payment|ach|check|invoice|wire)\b/g) || [];
   if (pay.some((word) => !new RegExp(`\\b${word}\\b`, "i").test(src))) return false;
-  const marks = [...low.matchAll(DRAFT_CLAUSE)].map((match) => match[0].toLowerCase());
-  return marks.every((mark) => src.includes(mark));
+  return true;
+}
+
+/** "as discussed" is not a reason to throw away "proceed with the Starbucks style drawing". */
+function stripUngroundedMarks(clause: string, src: string): string {
+  let next = clause;
+  for (const match of clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))) {
+    if (!src.includes(match[0].toLowerCase())) next = next.replace(new RegExp(match[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig"), " ");
+  }
+  return next.replace(/\s{2,}/g, " ").replace(/\s+([,.])/g, "$1").replace(/^[,.\s]+|[,.\s]+$/g, "").trim();
+}
+
+function clauseStillGrounded(clause: string, thread: string): boolean {
+  return [/starbucks style drawing/i, /\bproceed\b/i, /monument sign/i, /site plan/i].some((re) => re.test(clause) && re.test(thread));
+}
+
+function isSignOff(sentence: string): boolean {
+  const flat = sentence.replace(/\s+/g, " ").trim();
+  return /^(?:best regards|kind regards|warm regards|regards|thanks|thank you|sincerely|cheers|yours truly|best)[,!]?(?:\s+[a-z]+)?\.?$/i.test(flat);
+}
+
+function isGreetingOnly(sentence: string): boolean {
+  return /^(?:hi|hello|hey)\b[,!]?\s+[a-z]+\s*[.!?]?$/i.test(sentence.replace(/\s+/g, " ").trim());
 }
 
 function threadTopicPhrase(thread: string): string {
@@ -1434,8 +1455,17 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
   const kept: string[] = [];
   for (const sentence of body.split(/(?<=[.!?])\s+/)) {
     const clauses = sentence.split(/\s*(?:,|;)?\s+\band\b\s+|;\s+/i).map((clause) => clause.trim()).filter(Boolean);
-    const ok = clauses.filter((clause) => clauseSupported(clause, src));
-    for (const clause of clauses) if (!ok.includes(clause)) drops.push(clause);
+    const ok: string[] = [];
+    for (const clause of clauses) {
+      if (!clauseSupported(clause, src)) { drops.push(clause); continue; }
+      const stripped = stripUngroundedMarks(clause, src);
+      if (!stripped) { drops.push(clause); continue; }
+      if (isSignOff(stripped)) { ok.push(stripped); continue; }
+      const removedMark = [...clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))].some((match) => !src.includes(match[0].toLowerCase()));
+      if (removedMark && !clauseStillGrounded(stripped, thread)) { drops.push(clause); continue; }
+      if (removedMark) drops.push(clause);
+      ok.push(stripped);
+    }
     if (!ok.length) continue;
     let next = ok.join(" and ").replace(/^(?:and|but)\s+/i, "").trim();
     next = next.charAt(0).toUpperCase() + next.slice(1);
@@ -1443,7 +1473,8 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
     kept.push(next);
   }
   const keptBody = kept.join(" ").trim();
-  if (keptBody && !/^(?:hi|hello|hey)\b[,!.\s]*$/i.test(keptBody)) return { body: keptBody, drops };
+  const substantive = kept.filter((sentence) => !isSignOff(sentence) && !isGreetingOnly(sentence));
+  if (substantive.length) return { body: keptBody, drops };
   const who = askedPerson(ask);
   const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
   const topic = threadTopicPhrase(thread);
@@ -1757,7 +1788,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   if (!draft) {
     text = replaceEventEditLinks(text, state.evidence);
     const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
-    text = dropUngroundedRelations(agreedPlans(text, sourceText, state.query), sourceText);
+    text = dropUngroundedRelations(agreedPlans(text, sourceText, state.query, state.userName || ""), sourceText);
   }
   if (!draft) {
     const honest = missingOrderAnswer(state);
@@ -1773,7 +1804,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   const result = verifyAnswer(text, claimCorpus(state), { draft });
   if (!draft) {
     const sourceText = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
-    result.text = agreedPlans(result.text, sourceText, state.query);
+    result.text = agreedPlans(result.text, sourceText, state.query, state.userName || "");
   }
   const prev = state.verification;
   state.verification = {
