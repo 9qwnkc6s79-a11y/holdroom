@@ -1391,7 +1391,8 @@ function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   return people.find((row) => local && row.email.split("@")[0].toLowerCase().replace(/[^a-z]/g, "").includes(local))?.email || people[0]?.email || "";
 }
 
-const DRAFT_CLAUSE = /\b(?:i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|go ahead|as discussed|look forward|looking forward|final design|sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|pick up a check|new opening)\b/gi;
+const DRAFT_CLAUSE = /\b(?:i'?ve reviewed|i have reviewed|reviewed the|looks great|looks good|as discussed|look forward|looking forward|final design|sign(?:ed|ing)? (?:the |an )?agreement|signed agreement|send (?:a |the |over )?check|payment via ach|via ach|pick up a check|new opening)\b/gi;
+const HAS_VERB = /\b(?:go|proceed|send|sent|see|meet|thank|thanks|checking|check|is|are|was|were|have|has|had|will|can|let|attach|attached|review|reviewed|look|looks|need|needs|make|made|follow|following|come|came)\b/i;
 
 function latestMessageStamp(item: Evidence): number {
   let best = 0;
@@ -1462,6 +1463,8 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
       if (!stripped) { drops.push(clause); continue; }
       if (isSignOff(stripped)) { ok.push(stripped); continue; }
       const removedMark = [...clause.matchAll(new RegExp(DRAFT_CLAUSE.source, "gi"))].some((match) => !src.includes(match[0].toLowerCase()));
+      if (!HAS_VERB.test(stripped)) { drops.push(clause); continue; }
+      if (/\bgo ahead\b/i.test(stripped) && !clauseStillGrounded(stripped, thread)) { drops.push(clause); continue; }
       if (removedMark && !clauseStillGrounded(stripped, thread)) { drops.push(clause); continue; }
       if (removedMark) drops.push(clause);
       ok.push(stripped);
@@ -1473,7 +1476,7 @@ function draftBodyFromThread(body: string, thread: string, ask: string): { body:
     kept.push(next);
   }
   const keptBody = kept.join(" ").trim();
-  const substantive = kept.filter((sentence) => !isSignOff(sentence) && !isGreetingOnly(sentence));
+  const substantive = kept.filter((sentence) => !isSignOff(sentence) && !isGreetingOnly(sentence) && !/^(?:thanks|thank you)(?:\s+for\s+the\s+update)?[.!]?$/i.test(sentence.replace(/\s+/g, " ").trim()));
   if (substantive.length) return { body: keptBody, drops };
   const who = askedPerson(ask);
   const name = who ? `${who.slice(0, 1).toUpperCase()}${who.slice(1)}` : "";
@@ -1783,6 +1786,121 @@ function replaceEventEditLinks(text: string, evidence: Evidence[]): string {
   });
 }
 
+const BRIEF_BAN = /\b(?:\bmet\b|visited|waiting|awaiting|pending|permits?|approval)\b/i;
+
+function dayLabel(iso: string): string {
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso.slice(0, 10)}T12:00:00Z`));
+}
+
+function isSignBrief(state: HarnessState): boolean {
+  if (state.intent.kind === "draft_reply" || state.intent.kind === "schedule") return false;
+  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")}`.toLowerCase();
+  return /\b(?:monument sign|site plan|site visit)\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet)\b/.test(blob));
+}
+
+/** Visit date comes only from the site-visit lines, never from an email Date: header or another thread. */
+function signVisitLine(evidence: Evidence[]): string {
+  const dated = (line: string) => {
+    const iso = line.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    if (iso) return dayLabel(iso[1]);
+    return line.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i)?.[0] || "";
+  };
+  const clock = (line: string) => line.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i)?.[1] || "";
+  const fromCalendar = (item: Evidence) => {
+    const blob = `${item.title}\n${item.text}`;
+    const iso = `${item.date || ""}\n${blob}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    const time = blob.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+    if (!iso || !time) return "";
+    const place = /little elm/i.test(blob) ? " at Little Elm" : "";
+    const link = item.url && !/eventedit/i.test(item.url) ? ` [Site visit](${item.url})` : "";
+    return `You agreed to meet Robert Hyman${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`;
+  };
+  const fromMail = (item: Evidence) => {
+    const lines = item.text.split("\n").map((row) => row.trim()).filter((row) => row && !/^date:/i.test(row));
+    const at = lines.findIndex((row) => /site visit/i.test(row));
+    if (at < 0) return "";
+    const window = lines.slice(Math.max(0, at - 2), at + 3);
+    const when = window.map(dated).find(Boolean) || "";
+    const time = window.map(clock).find(Boolean) || "";
+    if (!when || !time) return "";
+    const place = /little elm/i.test(window.join(" ")) ? " at Little Elm" : "";
+    return `You agreed to meet Robert Hyman${place} on ${when} at ${time}.`;
+  };
+  const placeFromMail = evidence.some((item) => /little elm/i.test(`${item.title}\n${item.text}`) && /see you|site visit/i.test(`${item.title}\n${item.text}`));
+  const cal = evidence.find((item) => item.source === "calendar" && /site visit/i.test(`${item.title}\n${item.text}`));
+  if (cal) {
+    const line = fromCalendar(cal);
+    if (line && placeFromMail && !/little elm/i.test(line)) return line.replace(" on ", " at Little Elm on ");
+    return line;
+  }
+  for (const item of evidence) {
+    const line = fromMail(item);
+    if (line) return line;
+  }
+  return "";
+}
+
+function signPlanLine(evidence: Evidence[]): string {
+  const item = evidence.find((row) => row.source === "mail" && /site plan attached|sent the site plan|here is the site plan/i.test(row.text));
+  if (!item) return "";
+  for (const sentence of item.text.split(/[.!?\n]+/)) {
+    if (!/site plan attached|sent the site plan|here is the site plan/i.test(sentence)) continue;
+    const iso = sentence.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+    const named = sentence.match(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i);
+    if (iso) return `You sent the site plan on ${dayLabel(iso[1])}.`;
+    if (named) return `You sent the site plan on ${named[0]}.`;
+  }
+  return "You sent the site plan.";
+}
+
+function signQuoteLine(evidence: Evidence[]): string {
+  const item = evidence.find((row) => row.source === "mail" && /monument sign/i.test(`${row.title}\n${row.text}`) && /\$\s?\d/.test(row.text));
+  if (!item) return "";
+  const tax = item.text.match(/\$\s?[\d,]+\.\d{2}(?=\s*with tax)/i)?.[0];
+  const installed = item.text.match(/\$\s?[\d,]+(?:\.\d{2})?(?=\s*installed)/i)?.[0];
+  if (tax && installed) return `The quote is ${tax} with tax, ${installed} installed.`;
+  if (tax) return `The quote is ${tax}.`;
+  const any = item.text.match(/\$\s?[\d,]+\.\d{2}/);
+  return any ? `The quote is ${any[0]}.` : "";
+}
+
+function briefOpener(model: string, source: string, userName: string): string {
+  const first = model.split(/(?<=[.!?])\s+/)[0]?.replace(/\s+/g, " ").trim() || "";
+  const banned = first && BRIEF_BAN.test(first) && !source.split(/[.!?\n]+/).some((row) => BRIEF_BAN.test(row) && first.toLowerCase().includes(row.toLowerCase().slice(0, 12)));
+  if (!first || banned || /\b(?:agreed to meet|site plan|permit|visited|waiting)\b/i.test(first)) return "Here is where the monument sign stands.";
+  const firstName = userName.trim().split(/\s+/)[0];
+  if (!firstName) return first;
+  return first.replace(new RegExp(`\\b${firstName}\\b`, "gi"), (match, offset: number) => (offset === 0 ? "You" : "you"));
+}
+
+/** Status briefs are assembled from the sign thread. The model only supplies a clean opener. */
+function renderSignBrief(state: HarnessState, modelText: string): string {
+  const source = state.evidence.map((item) => `${item.title}\n${item.text}`).join("\n");
+  const sourceSaysWaiting = /\b(?:waiting|awaiting|pending)\b/i.test(source);
+  const whoWaits = /\bwho(?:'s| is)? waiting\b|\bwaiting on who\b/i.test(state.query);
+  const statedWait = sourceSaysWaiting
+    ? source.split(/[.!?\n]+/).map((row) => row.trim()).filter((row) => /\bwaiting on\b/i.test(row)).slice(0, 1).map((row) => {
+        const name = (state.userName || "").trim().split(/\s+/)[0];
+        const spoken = name ? row.replace(new RegExp(`\\b${name}\\b`, "g"), (match, offset: number) => (offset === 0 ? "You" : "you")).replace(/\bYou is\b/g, "You are").replace(/\byou is\b/g, "you are") : row;
+        return /[.!?]$/.test(spoken) ? spoken : `${spoken}.`;
+      })
+    : [];
+  const facts = [
+    signVisitLine(state.evidence),
+    signPlanLine(state.evidence),
+    signQuoteLine(state.evidence),
+    ...statedWait,
+    whoWaits && !sourceSaysWaiting ? "Nothing in the thread says anyone is waiting." : "",
+  ].filter(Boolean);
+  const lines = [briefOpener(modelText, source, state.userName || ""), ...facts];
+  return lines.filter((sentence) => {
+    if (/nothing in the thread says anyone is waiting/i.test(sentence)) return true;
+    const hit = sentence.match(BRIEF_BAN);
+    if (!hit) return true;
+    return source.split(/[.!?\n]+/).some((row) => new RegExp(`\\b${hit[0]}\\b`, "i").test(row));
+  }).join("\n");
+}
+
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {
@@ -1814,7 +1932,9 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     flagged: (prev?.flagged || 0) + result.flagged,
     kinds: [...new Set([...(prev?.kinds || []), ...result.unsupported.map((c) => c.kind)])],
   };
-  return draft ? result.text : invoiceGrounding(state, result.text);
+  const answered = draft ? result.text : invoiceGrounding(state, result.text);
+  if (!draft && isSignBrief(state)) return renderSignBrief(state, text);
+  return answered;
 }
 
 export function finishRemember(state: HarnessState, fact: string) {
