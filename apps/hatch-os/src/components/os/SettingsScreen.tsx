@@ -314,7 +314,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
           {page === "hardware" ? (
             <section className="set-card">
               <div className="set-row is-static"><span className="set-main"><strong>Model endpoints</strong><span>{hardware}</span></span></div>
-              <p className="fine">Ask runs Qwen 3.8 27B for direct drafting and reading. Agent and tool turns run Hermes 4.3 36B on isolated test GPUs.</p>
+              <p className="fine">Qwen 3.8 27B handles chat and tool turns by default. Hermes 4.3 36B is optional when configured on the firm host.</p>
             </section>
           ) : null}
           {page === "devices" ? (

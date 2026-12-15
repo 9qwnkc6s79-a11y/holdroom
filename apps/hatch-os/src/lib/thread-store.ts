@@ -70,7 +70,7 @@ export async function ensureThreadScoped(scope: string, threadId: string): Promi
 }
 
 export async function listThreadsScoped(scope: string, departmentId?: DepartmentId): Promise<ChatThread[]> {
-  const persisted = await readRecords<ChatThread>(threadsFolder(scope));
+  const persisted = await readRecords<ChatThread>(threadsFolder(scope), { parallelism: 6, strict: true, signal: AbortSignal.timeout(25000) });
   // Listing history is read-only, and each record belongs to the requested
   // scope. Do not hydrate every thread into the process-wide store or mix in
   // its unrelated local threads; individual reads hydrate their own record.

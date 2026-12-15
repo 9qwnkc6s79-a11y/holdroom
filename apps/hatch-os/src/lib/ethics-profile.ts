@@ -57,10 +57,16 @@ export function defaultEthics(): EthicsProfile {
     length: "balanced",
     leadWithAnswer: true,
     styleRules: "Use the firm’s words. No slogans. No emoji unless the user uses them.",
-    model: "hermes",
+    model: "qwen",
     temperature: 0.2,
     inherit: true,
   };
+}
+
+/** Qwen is the single default lane; Hermes stays available by explicit preference or host override. */
+export function resolveToolLane(ethicsModel?: string, override?: string): "ask" | "agent" {
+  const lane = (override || "").toLowerCase();
+  return lane === "agent" || lane === "hermes" || (!lane && ethicsModel === "hermes") ? "agent" : "ask";
 }
 
 export function clampTemperature(value: unknown) {
@@ -122,9 +128,9 @@ export function compileEthics(profile: EthicsProfile, opts?: { toolTurn?: boolea
     profile.styleRules.trim() ? `House style: ${profile.styleRules}` : "",
     profile.model === "qwen"
       ? opts?.toolTurn
-        ? "Model choice is Qwen for plain drafting. This turn uses tools, so it runs on Hermes."
-        : "Model choice is Qwen for this drafting turn."
-      : "Model choice is Hermes.",
+        ? "Model preference is Qwen for chat and tool turns; the host configuration controls the actual lane."
+        : "Model preference is Qwen for drafting."
+      : "Model preference is Hermes for tool turns; ordinary chat uses the Ask lane.",
   ];
   return lines.filter(Boolean).join("\n");
 }

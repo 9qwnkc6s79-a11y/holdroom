@@ -80,7 +80,7 @@ export interface SettingsInput {
 }
 
 function modelLabel(model?: string) {
-  return model === "qwen" ? "Qwen for drafting; tool turns still run on Hermes" : model === "hermes" ? "Hermes" : model || "Hermes";
+  return model === "qwen" ? "Qwen for chat and tool turns" : model === "hermes" ? "Hermes" : model || "Qwen";
 }
 
 function settingsBullets(input: SettingsInput): { model: string; ethics: string; apps: string; routines: string } {

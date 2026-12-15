@@ -20,8 +20,8 @@ const POSTURES: EthicsProfile["posture"][] = ["strict", "balanced", "direct"];
 const TONES: EthicsProfile["tone"][] = ["concise", "warm", "blunt", "formal"];
 const LENGTHS: EthicsProfile["length"][] = ["short", "balanced", "detailed"];
 const MODELS: { id: EthicsProfile["model"]; label: string; detail: string }[] = [
-  { id: "hermes", label: "Hermes 4.3 36B", detail: "Tool calling, mail & Drive reading" },
-  { id: "qwen", label: "Qwen 3.8 27B", detail: "Plain Q&A and attached photos" },
+  { id: "hermes", label: "Hermes 4.3 36B", detail: "Optional tool model" },
+  { id: "qwen", label: "Qwen 3.8 27B", detail: "Default chat and tools" },
 ];
 
 export default function EthicsScreen() {

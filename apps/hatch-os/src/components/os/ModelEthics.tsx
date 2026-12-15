@@ -114,7 +114,7 @@ export function ModelEthics({ scope, agentId }: { scope: string; agentId?: strin
             <button type="button" className={profile.model === "hermes" ? "is-on" : ""} onClick={() => patch({ model: "hermes" })}>Hermes 4.3 36B</button>
             <button type="button" className={profile.model === "qwen" ? "is-on" : ""} onClick={() => patch({ model: "qwen" })}>Qwen 3.8 27B</button>
           </div>
-          <p className="fine">{profile.model === "qwen" ? "Plain drafting uses Qwen. Turns that need tools still run on Hermes." : "Agent turns, including tools, run on Hermes."}</p>
+          <p className="fine">{profile.model === "qwen" ? "Qwen handles chat and tool turns by default." : "Plain chat uses Qwen; tool turns prefer Hermes when the firm host supports it."}</p>
           <label className="set-field">Temperature {profile.temperature.toFixed(1)}
             <input
               aria-label="Temperature"

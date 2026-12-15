@@ -83,7 +83,7 @@ test("settings block names model, ethics, app status, routines, and how to chang
 
 test("empty settings still tell the model how to describe and how the person changes them", () => {
   const block = buildSettingsBlock({ model: "qwen" });
-  assert.match(block, /Qwen for drafting/);
+  assert.match(block, /Qwen for chat and tool turns/);
   assert.match(block, /none connected yet/);
   assert.match(block, /none saved/);
   assert.match(block, /Model & Ethics/);
