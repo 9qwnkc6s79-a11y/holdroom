@@ -397,7 +397,7 @@ export function analyzeIntent(
   // Topic only, without the place/person words: "monument sign".
   if (topic.length && topic.length < terms.length) queries.push(topic.slice(0, 4).join(" "));
   // Relax an overlong exact lookup to its strongest adjacent phrase before trying a broad OR.
-  if (kind === "find" && uniqPhrases[0] && terms.length > 2) queries.push(quote(uniqPhrases[0]));
+  if (kind === "find" && /\b(?:gmail|google drive|onedrive|outlook)\b/i.test(searchRaw) && uniqPhrases[0] && terms.length > 2) queries.push(quote(uniqPhrases[0]));
   const broad = [...new Set([...strong.slice(0, 3), ...strong.flatMap((t) => SYNONYMS[t] || []).slice(0, 2), ...extras.slice(0, 2), ...topic.filter((t) => WEAK.has(t)).flatMap((t) => SYNONYMS[t] || []).slice(0, 1)])];
   if (broad.length > 1) queries.push(broad.join(" OR "));
   else if (broad.length === 1) queries.push(broad[0]);
