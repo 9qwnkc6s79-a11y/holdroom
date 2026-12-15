@@ -69,3 +69,17 @@ test("a saved reference from a different provider cannot be opened during a scop
     assert.match(result.error||"",/not in the requested/);
   }
 });
+
+test("Search is a command rather than a term, and the exact topic phrase gets a fallback", () => {
+  const intent=analyzeIntent("Search Gmail for emails about the lease renewal payment date. Tell me just the amount.",{connected});
+  assert.doesNotMatch(intent.terms.join(" "),/\\bsearch\\b/);
+  assert.ok(intent.queries.includes('"lease renewal"'));
+});
+
+test("a related mail thread is not converted into a false deterministic no-email claim",async()=>{
+  const {noEmailAnswer}=await import("./engine.ts");
+  const state=initHarness({query:"Did anyone email in Gmail about the lease renewal payment date?",connected:["google"]});
+  state.searched=["mail: lease renewal"];
+  state.evidence=[{id:"1",source:"mail",title:"Lease renewal",text:"We discussed the new agreement. No payment date was stated.",score:0.9}];
+  assert.equal(noEmailAnswer(state),undefined);
+});

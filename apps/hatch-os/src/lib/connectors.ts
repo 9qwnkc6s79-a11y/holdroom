@@ -1,3 +1,4 @@
+import { selectGoogleAccount, resolveGmailThreadId } from "./google-account-ref.ts";
 import { checkOAuthReadiness } from "./oauth-readiness.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { deleteRecord, readRecords, saveRecord } from "./beta-store.ts";
@@ -272,11 +273,34 @@ export function readState(token: string) {
   }
 }
 
+type OAuthGrant = { accessToken?: string; refreshToken?: string; expiresAt?: number; email?: string; scope?: string };
+
+/** Some providers omit a new refresh token on a repeat consent. Keep the
+ * previous token only when the verified account and granted scopes match. */
+export function preserveOAuthRefresh(incoming: OAuthGrant, previous: OAuthGrant): OAuthGrant {
+  if (incoming.refreshToken || !previous.refreshToken || !incoming.email || !previous.email ||
+      incoming.email.toLowerCase() !== previous.email.toLowerCase()) return incoming;
+  const required = (incoming.scope || "").split(/\s+/).filter(Boolean);
+  const oldScopes = new Set((previous.scope || "").split(/\s+/).filter(Boolean));
+  if (!required.every(permission => oldScopes.has(permission))) return incoming;
+  return {...incoming,refreshToken:previous.refreshToken};
+}
+
 export async function saveOAuthAccount(scope: string, kind: ConnectorKind, label: string, secret: unknown) {
+  if ((kind === "google" || kind === "microsoft") && secret && typeof secret === "object") {
+    const incoming = secret as OAuthGrant;
+    if (!incoming.refreshToken && incoming.email) {
+      const row = (await readRecords<StoredConnector>(folder(scope))).find(item => item.id === accountId(kind,label) && item.kind === kind);
+      if (row?.secret) {
+        try { secret = preserveOAuthRefresh(incoming, decryptJson<OAuthGrant>(row.secret)); }
+        catch { /* An unreadable old credential must not prevent fresh sign-in. */ }
+      }
+    }
+  }
   return saveConnector(scope, kind, label, "OAuth connected", secret);
 }
 
-type GoogleSecret = { accessToken: string; refreshToken?: string; expiresAt?: number; email?: string };
+type GoogleSecret = OAuthGrant & { accessToken: string };
 
 export interface AccessAccount {
   id: string;
@@ -361,7 +385,7 @@ async function refreshOAuthWithStatus(
     const timedOut = err instanceof Error && /timeout|abort/i.test(err.name + " " + err.message);
     return { secret, error: { label: row.label, reason: timedOut ? "timeout" : "http", message: `${row.label} token refresh ${timedOut ? "timed out" : "failed"}` } };
   }
-  const token = (await res.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string } | null;
+  const token = (await res.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; scope?: string } | null;
   if (!res.ok || !token?.access_token) {
     const expired = secret.expiresAt ? secret.expiresAt <= Date.now() : true;
     const revoked = token?.error === "invalid_grant" || res.status === 400 || res.status === 401;
@@ -382,6 +406,7 @@ async function refreshOAuthWithStatus(
     ...secret,
     accessToken: token.access_token,
     refreshToken: token.refresh_token || secret.refreshToken,
+    scope: token.scope || secret.scope,
     expiresAt: Date.now() + Number(token.expires_in || 3600) * 1000,
   };
   await saveConnector(scope, kind, row.label, row.detail, next, row.id);
@@ -891,30 +916,6 @@ function encodeRfc2822(opts: {
   return Buffer.from(rawMessage, "utf8").toString("base64url");
 }
 
-function pickGoogleAccount<T extends { email?: string }>(
-  accounts: T[],
-  accountEmail?: string,
-  threadRef?: string,
-): T | undefined {
-  if (!accounts.length) return undefined;
-  if (accountEmail) {
-    const match = accounts.find((a) => a.email && a.email.toLowerCase() === accountEmail.toLowerCase());
-    if (match) return match;
-  }
-  const refMatch = threadRef ? /^g(\d+):/.exec(threadRef) : null;
-  if (refMatch) {
-    const idx = Number(refMatch[1]);
-    if (accounts[idx]) return accounts[idx];
-  }
-  return accounts[0];
-}
-
-function parseGmailThreadId(gmailThreadId?: string, threadRef?: string) {
-  if (gmailThreadId) return gmailThreadId.trim();
-  const m = threadRef ? /^g\d+:([^\s]+)/.exec(threadRef) : null;
-  return m ? m[1] : undefined;
-}
-
 export async function sendGmailMessage(
   scope: string,
   opts: {
@@ -931,9 +932,15 @@ export async function sendGmailMessage(
   const to = cleanHeader(opts.to || "");
   if (!to) return { ok: false, error: "Add a recipient before sending." };
   if (!opts.body?.trim()) return { ok: false, error: "Write a message body before sending." };
-  const accounts = await refreshAccess(scope, "google");
-  const account = pickGoogleAccount(accounts, opts.accountEmail, opts.threadRef);
+  const { accounts, errors } = await refreshAccessStatus(scope, "google");
+  const thread = resolveGmailThreadId(opts.gmailThreadId, opts.threadRef);
+  if (!thread.ok) return {ok:false,error:"The email draft's thread reference no longer matches. Open the source email and draft again."};
+  if (opts.gmailThreadId && !opts.threadRef && !opts.accountEmail && (accounts.length !== 1 || errors.length)) return {ok:false,error:"The original mailbox for this email could not be verified. Reopen the email and draft again."};
+  const account = selectGoogleAccount(accounts, {accountEmail: opts.accountEmail, ref: opts.threadRef, allAccountsAvailable: errors.length === 0});
   if (!account) {
+    if (opts.accountEmail || opts.threadRef || opts.gmailThreadId || errors.length || accounts.length) {
+      return {ok:false,error:"The intended Gmail account is unavailable or ambiguous. Reopen the email or reconnect that account before sending.",needsReconnect:!accounts.length && errors.some(error=>error.needsReconnect)};
+    }
     const mail = await readSecret<MailAccount>(scope, "email");
     if (mail) {
       const sent = await smtpSend(mail.secret, { to, subject: opts.subject || "(no subject)", body: opts.body });
@@ -948,7 +955,7 @@ export async function sendGmailMessage(
     inReplyTo: opts.inReplyTo,
     references: opts.references,
   });
-  const threadId = parseGmailThreadId(opts.gmailThreadId, opts.threadRef);
+  const threadId = thread.threadId;
   const payload: Record<string, string> = { raw };
   if (threadId) payload.threadId = threadId;
   const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
@@ -996,10 +1003,13 @@ export async function saveGmailDraft(
     references?: string;
   },
 ): Promise<{ ok: boolean; draftId?: string; accountEmail?: string; error?: string; needsReconnect?: boolean }> {
-  const accounts = await refreshAccess(scope, "google");
-  const account = pickGoogleAccount(accounts, opts.accountEmail, opts.threadRef);
+  const { accounts, errors } = await refreshAccessStatus(scope, "google");
+  const thread = resolveGmailThreadId(opts.gmailThreadId, opts.threadRef);
+  if (!thread.ok) return {ok:false,error:"The email draft's thread reference no longer matches. Open the source email and draft again."};
+  if (opts.gmailThreadId && !opts.threadRef && !opts.accountEmail && (accounts.length !== 1 || errors.length)) return {ok:false,error:"The original mailbox for this email could not be verified. Reopen the email and draft again."};
+  const account = selectGoogleAccount(accounts, {accountEmail:opts.accountEmail,ref:opts.threadRef,allAccountsAvailable:errors.length === 0});
   if (!account) {
-    return { ok: false, error: "Connect Google in Settings before saving a Gmail draft." };
+    return { ok: false, error: "The intended Gmail account is unavailable or ambiguous. Reopen the email or reconnect that account before saving the draft.",needsReconnect:!accounts.length && errors.some(error=>error.needsReconnect) };
   }
   const raw = encodeRfc2822({
     to: opts.to || "",
@@ -1008,7 +1018,7 @@ export async function saveGmailDraft(
     inReplyTo: opts.inReplyTo,
     references: opts.references,
   });
-  const threadId = parseGmailThreadId(opts.gmailThreadId, opts.threadRef);
+  const threadId = thread.threadId;
   const message: Record<string, string> = { raw };
   if (threadId) message.threadId = threadId;
   const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {

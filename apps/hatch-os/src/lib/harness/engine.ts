@@ -627,6 +627,12 @@ export function noEmailAnswer(state: HarnessState): string | undefined {
   if (!/\b(?:e-?mails?|emailed|inbox|gmail)\b/i.test(q)) return undefined;
   if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
   if (topicalMail(state).length) return undefined;
+  // A related thread is not a confirmed answer, but it is also not proof
+  // that no email exists. Let the model distinguish partial from exact matches.
+  const related = state.evidence.some(item => item.source === "mail" && !item.shallow &&
+    state.intent.phrases.some(phrase => phrase.split(/\s+/).length >= 2 &&
+      `${item.title}\n${item.text}`.toLowerCase().includes(phrase.toLowerCase())));
+  if (related) return undefined;
   const looked = state.searched.some((s) => s.startsWith("mail")) || state.intent.sources.includes("mail");
   if (!looked || state.sourceErrors?.some((e) => e.source === "mail")) return undefined;
   const file = state.evidence.find((e) => (e.source === "files" || e.source === "library") && e.title);
@@ -1399,7 +1405,7 @@ function citedThreadIds(state: HarnessState): Set<string> {
   ];
   const ids = new Set<string>();
   for (const blob of blobs) {
-    for (const match of blob.matchAll(/\b(?:g\d+:)?([a-f0-9]{10,})\b/gi)) ids.add(match[1].toLowerCase());
+    for (const match of blob.matchAll(/\b(?:g(?:\d+|@[a-f0-9]{20}):)?([a-f0-9]{10,})\b/gi)) ids.add(match[1].toLowerCase());
     for (const match of blob.matchAll(/#all\/([a-f0-9]+)/gi)) ids.add(match[1].toLowerCase());
   }
   return ids;
