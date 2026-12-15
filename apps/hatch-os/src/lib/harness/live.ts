@@ -21,7 +21,7 @@ import { comingDaysLine, formatNowForPrompt, todayIsoInZone, buildSettingsBlock,
 import { sourcesUsedInAnswer } from "./citations.ts";
 import { forStorage } from "../images.ts";
 import { agentLlmConfig, llmConfig, type LlmEndpoint } from "../llm.ts";
-import { readRunpodHealth, readRunpodJob, runpodEndpointId, runpodWaitNote, submitRunpodChat } from "../runpod-jobs.ts";
+import { cancelRunpodChat, readRunpodHealth, readRunpodJob, runpodEndpointId, runpodWaitNote, submitRunpodChat } from "../runpod-jobs.ts";
 import { appendThreadMessages, createThread, getThread, recordAuditEntry, resolveAgent } from "../store.ts";
 import { buildLongThreadContext, withAttachmentText } from "../thread-history.ts";
 import { ensureThreadScoped, getThreadScoped, saveThreadScoped } from "../thread-store.ts";
@@ -251,7 +251,10 @@ async function finish(
     emailDraft,
     anchor,
   };
-  await ensureThreadScoped(state.testerCode, state.threadId);
+  const latest = await getThreadScoped(state.testerCode,state.threadId);
+  if (!latest) return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+  const alreadyDone=latest.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  if(alreadyDone)return pack(state,{phase:"done",text:alreadyDone.text,sources:alreadyDone.sources,tools:alreadyDone.tools,approval:alreadyDone.approval,emailDraft:alreadyDone.emailDraft,title:latest.title});
   appendThreadMessages(state.threadId, [message]);
   await saveThreadScoped(state.testerCode, getThread(state.threadId));
   return pack(state, {
@@ -293,6 +296,10 @@ async function submit(state: HarnessLiveState, request: ModelRequest): Promise<H
   if (!endpointId || !endpoint.apiKey) {
     return await finish(state, "The firm model is offline. The RunPod key is not set on this system. Nothing was sent to an outside AI lab.", undefined, true);
   }
+  const beforeSubmit=await getThreadScoped(state.testerCode,state.threadId);
+  if(!beforeSubmit)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+  const terminal=beforeSubmit.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  if(terminal)return pack(state,{phase:"done",text:terminal.text,sources:terminal.sources,tools:terminal.tools,approval:terminal.approval,emailDraft:terminal.emailDraft});
   const tools = request.nativeTools?.map(openAiTool);
   const [jobId, health] = await Promise.all([
     submitRunpodChat(endpoint, {
@@ -307,6 +314,12 @@ async function submit(state: HarnessLiveState, request: ModelRequest): Promise<H
     readRunpodHealth(endpoint),
   ]);
   state.job = { id: jobId, endpointId, lane, purpose: request.purpose, submittedAt: Date.now(), native: request.protocol === "native" };
+  const afterSubmit=await getThreadScoped(state.testerCode,state.threadId);
+  const stopped=afterSubmit?.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  if(stopped){
+    await cancelRunpodChat(endpoint,jobId);
+    return pack(state,{phase:"done",text:stopped?.text||"This conversation is no longer available.",sources:stopped?.sources,tools:stopped?.tools,approval:stopped?.approval,emailDraft:stopped?.emailDraft});
+  }
   return pack(state, {
     phase: "wait",
     state,
@@ -467,6 +480,14 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     return await finish(state, recap);
   }
   return drive(state, startedAt);
+}
+
+export async function cancelHarnessJob(state: HarnessLiveState): Promise<boolean> {
+  if(!verifyHarnessState(state))return false;
+  if(!state.job)return true;
+  const endpoint=endpointFor(state.job.lane,state.profile);
+  if(runpodEndpointId(endpoint.rawBase)!==state.job.endpointId)return false;
+  return (await cancelRunpodChat(endpoint,state.job.id)).confirmed;
 }
 
 export async function advanceHarnessTurn(state: HarnessLiveState): Promise<HarnessTurnResult> {

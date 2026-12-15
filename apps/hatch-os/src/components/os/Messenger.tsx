@@ -144,6 +144,11 @@ export function Messenger() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  const pendingTurnRef = useRef<PendingJob | null>(null);
+  const [pendingAgent,setPendingAgent] = useState<string|null>(null);
+  const [stopping,setStopping] = useState(false);
+  const stopRequests = useRef(new Set<string>());
+
   const [statusNote, setStatusNote] = useState("");
   const [query, setQuery] = useState("");
   const [reply, setReply] = useState<string | null>(null);
@@ -533,13 +538,26 @@ export function Messenger() {
     setStatusNote("");
   }
 
+  function stopReply() {
+    const job=pendingTurnRef.current;
+    if(!job||job.agentId!==agent?.id)return;
+    stopRequests.current.add(job.assistantId);
+    upsertPending({...job,cancelRequested:true});
+    setStopping(true);
+    setStatusNote("Stopping the firm model…");
+  }
+
   async function followJob(job: PendingJob, initialStatus = "Thinking…") {
     if (pollsRef.current.has(job.assistantId)) return;
     pollsRef.current.add(job.assistantId);
+    pendingTurnRef.current=job;
+    setPendingAgent(job.agentId);
+    if(job.cancelRequested){stopRequests.current.add(job.assistantId);setStopping(true);}
     busyRef.current = true;
     setStreaming(true);
     let state = job.state;
     let delay = 2000;
+    let cancelAttempts=0;
     let activeNote = initialStatus;
     let warming = /warming up/i.test(activeNote);
     const paint = (patch: Partial<ChatMessage>) => {
@@ -549,7 +567,8 @@ export function Messenger() {
     };
     setStatusNote(activeNote);
     const timer = window.setInterval(() => {
-      if (warming) {
+      if(stopRequests.current.has(job.assistantId)){setStatusNote("Stopping the firm model…");}
+      else if (warming) {
         setStatusNote(waitCopy(job.startedAt, false, true));
       } else if (activeNote && activeNote !== "Thinking…") {
         setStatusNote(activeNote);
@@ -559,12 +578,18 @@ export function Messenger() {
       while (true) {
         let next: Response;
         try {
-          next = await fetch("/api/chat/step", {
+          const cancelling=stopRequests.current.has(job.assistantId);
+          if(cancelling)setStatusNote("Stopping the firm model…");
+          next = await fetch(cancelling?"/api/chat/cancel":"/api/chat/step", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ state }),
           });
         } catch {
+          if(stopRequests.current.has(job.assistantId) && ++cancelAttempts>=3){
+            paint({done:true,failed:true,text:"Stopping could not be confirmed. Reload to retry stopping this job."});
+            break;
+          }
           await new Promise((resolve) => setTimeout(resolve, delay));
           delay = Math.min(delay * 2, 15000);
           continue;
@@ -573,6 +598,10 @@ export function Messenger() {
           if (next.status === 401 || next.status === 403) {
             dropPending(job.assistantId);
             paint({ done: true, failed: true, retryQuery: job.query, text: explainFailure(null, next.status) });
+            break;
+          }
+          if(stopRequests.current.has(job.assistantId) && ++cancelAttempts>=3){
+            paint({done:true,failed:true,text:"Stopping could not be confirmed. Reload to retry stopping this job."});
             break;
           }
           await new Promise((resolve) => setTimeout(resolve, delay));
@@ -594,9 +623,11 @@ export function Messenger() {
           state = payload.state;
           activeNote = chatProgress(payload);
           warming = /warming up/i.test(activeNote);
-          upsertPending({ ...job, state });
-          setStatusNote(warming ? waitCopy(job.startedAt, false, true) : activeNote);
-          await new Promise((resolve) => setTimeout(resolve, 2500));
+          const cancelling=stopRequests.current.has(job.assistantId);
+          pendingTurnRef.current={...job,state,cancelRequested:cancelling};
+          upsertPending(pendingTurnRef.current);
+          setStatusNote(cancelling?"Stopping the firm model…":warming ? waitCopy(job.startedAt, false, true) : activeNote);
+          if(!cancelling)await new Promise((resolve) => setTimeout(resolve, 2500));
           continue;
         }
         dropPending(job.assistantId);
@@ -621,6 +652,10 @@ export function Messenger() {
     } finally {
       window.clearInterval(timer);
       pollsRef.current.delete(job.assistantId);
+      stopRequests.current.delete(job.assistantId);
+      pendingTurnRef.current=null;
+      setPendingAgent(null);
+      setStopping(false);
       const owner = agentsRef.current.find((item) => item.id === job.agentId);
       if (owner) releaseTurn(owner);
       else {
@@ -1117,7 +1152,7 @@ export function Messenger() {
                     <IconChevronDown size={14} />
                   </button>
                 ) : null}
-                {statusNote ? <p className="working working-bar" role="status">{statusNote}</p> : streaming ? <p className="working working-bar" role="status">Working…</p> : null}
+                {statusNote || streaming ? <p className="working working-bar" role="status">{statusNote || "Working…"} {pendingAgent === agent.id ? <button type="button" onClick={stopReply} disabled={stopping} aria-label="Stop reply">{stopping?"Stopping…":"Stop"}</button> : null}</p> : null}
                 {historyLoadError ? <p className="working working-bar" role="alert">Couldn’t sync conversation history. <button type="button" onClick={() => { setHistoryLoadError(false); void load(); }}>Retry</button></p> : null}
                 {reply ? (
                   <p className="replying">

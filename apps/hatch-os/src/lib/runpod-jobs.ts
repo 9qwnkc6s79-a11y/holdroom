@@ -61,6 +61,23 @@ export async function submitRunpodChat(endpoint: LlmEndpoint, body: RunpodChatBo
   return json.id;
 }
 
+/** Cancel only the specific queued/running job, never the whole endpoint queue.
+ * RunPod reports CANCELLED for a stopped job; terminal jobs are no longer running.
+ * https://docs.runpod.io/serverless/endpoints/operation-reference#/cancel
+ */
+export async function cancelRunpodChat(endpoint: LlmEndpoint, jobId: string): Promise<{confirmed:boolean;status:string}> {
+  const {assertFirmModelHost}=await import("./llm.ts");
+  assertFirmModelHost(endpoint.rawBase);
+  const root=runpodApiRoot(endpoint.rawBase);
+  if(!root||!endpoint.apiKey||!jobId)return {confirmed:false,status:"UNKNOWN"};
+  try{
+    const response=await fetch(`${root}/cancel/${encodeURIComponent(jobId)}`,{method:"POST",headers:{Authorization:`Bearer ${endpoint.apiKey}`},signal:AbortSignal.timeout(12_000)});
+    const json=await response.json().catch(()=>null) as {status?:string}|null;
+    const status=json?.status||"UNKNOWN";
+    return {confirmed:response.ok&&["CANCELLED","COMPLETED","FAILED","TIMED_OUT"].includes(status),status};
+  }catch{return {confirmed:false,status:"UNKNOWN"};}
+}
+
 export interface RunpodHealth {
   idle: number;
   initializing: number;

@@ -122,7 +122,7 @@ export interface HostStatus {
 }
 
 export interface LiveState {
-  version: 1;
+  version: 1 | 2;
   threadId: string;
   messageId?: string;
   [key: string]: unknown;
@@ -142,6 +142,7 @@ export interface LivePayload {
   title?: string;
   error?: boolean | string;
   modelOffline?: boolean;
+  cancelled?: boolean;
   delta?: string;
   done?: boolean;
 }
