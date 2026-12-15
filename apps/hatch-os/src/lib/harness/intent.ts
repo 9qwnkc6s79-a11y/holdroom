@@ -169,14 +169,33 @@ export function isCapabilityQuestion(raw: string): boolean {
  * A self-contained example is not an invitation to retrieve firm data. An
  * explicitly requested search still wins ("find the hypothetical costs in my Drive").
  */
+function requestsExternalLookup(text: string): boolean {
+  return /\b(?:find|search|look up|pull up|retrieve|read|check|locate)\b[\s\S]{0,90}\b(?:my|our|the)?\s*(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/i.test(text) ||
+    /\b(?:my|our)\s+(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/i.test(text);
+}
+
 function selfContainedScenario(raw: string): boolean {
   const text = raw.toLowerCase();
-  const requestsRetrieval = /\b(?:find|search|look up|pull up|retrieve|read|check|locate)\b[\s\S]{0,90}\b(?:my|our|the)?\s*(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/.test(text) ||
-    /\b(?:from|in|using|based on)\s+(?:my|our)\s+(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/.test(text);
-  if (requestsRetrieval) return false;
+  // An explicit no-search direction is a privacy boundary, not a lookup keyword.
+  if (/\b(?:do not|don't|never|without|no need to)\s+(?:search(?:ing)?|look(?:ing)? up|read(?:ing)?|use|using|access(?:ing)?)\b[\s\S]{0,50}\b(?:records?|sources?|emails?|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/.test(text)) return true;
+  if (requestsExternalLookup(text)) return false;
   return /\b(?:fictional|hypothetical|imaginary)\b/.test(text) ||
     /\b(?:suppose|imagine|assume|let's say)\b[\s\S]{0,180}\d/.test(text) ||
     /\b(?:only|just)\s+(?:use|stick to|work with)\s+(?:the\s+)?(?:numbers|figures|facts|information|data|details|text)\b/.test(text);
+}
+
+/** Revisions and continuations of scenarios already in the chat are not fresh searches. */
+function selfContainedFollowUp(raw: string, history: { role: string; text: string }[]): boolean {
+  if (requestsExternalLookup(raw)) return false;
+  const previousUsers = history.filter((turn) => turn.role === "user").slice(-4).reverse();
+  if (!previousUsers.length) return false;
+  const revision = /^(?:(?:please|ok|okay|actually|no|and|but|now)\s+)?(?:make|rewrite|rephrase|revise|shorten|expand|change|adjust|simplify|try)\b.{0,80}\b(?:that|this|it|the opening|the wording|the answer|the tone|the plan|the line|the example)\b/i;
+  const continuation = /^(?:and|but|so|what if|how about|actually|instead|also)\b/i;
+  // Follow the most recent hypothetical thread through a short chain of revisions,
+  // but don't resurrect it across an unrelated intervening request.
+  const relevant = previousUsers.findIndex((turn) => selfContainedScenario(turn.text));
+  if (relevant < 0 || previousUsers.slice(0, relevant).some((turn) => requestsExternalLookup(turn.text) || (!revision.test(turn.text) && !continuation.test(turn.text)))) return false;
+  return revision.test(raw) || continuation.test(raw);
 }
 
 export function analyzeIntent(
@@ -221,7 +240,7 @@ export function analyzeIntent(
     };
   }
 
-  if (selfContainedScenario(raw)) {
+  if (selfContainedScenario(raw) || selfContainedFollowUp(raw, opts.history || [])) {
     return {
       kind: "chat", needsTools: false, sources: [], entities: [], terms: [], phrases: [], queries: [],
       answerShape: "Use only the supplied scenario or conversation. Explain the reasoning and verify any arithmetic; do not add firm records or assume facts.",
