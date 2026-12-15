@@ -746,8 +746,22 @@ select {
   margin: 0 8px; color: var(--muted); font-size: 13px;
   display: flex; align-items: center; gap: 7px; pointer-events: none;
 }
+.working-bar button {
+  pointer-events: auto;
+  cursor: pointer;
+  color: var(--title);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  padding: 6px 12px;
+  min-height: 32px;
+  font: inherit;
+  font-weight: 600;
+}
+.working-bar button:disabled { cursor: default; opacity: .65; }
+@media (max-width: 959px) { .working-bar button { min-height: 44px; } }
 .working-bar::before {
-  content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--accent, #3b82f6); flex: none;
+  content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--accent, #6B4FD8); flex: none;
 }
 .lib-shell { max-width: 780px; margin: 0 auto; padding: 18px 20px 60px; }
 .lib-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
@@ -899,3 +913,18 @@ select {
   .thread-col, .msg.is-wide .col { padding: 0 14px; }
   .approve, .email-draft-card { width: 100%; }
 }
+
+
+.hatch-memory { padding: 16px; }
+.hatch-memory .memory-heading { margin: 0 0 8px; font-size: 17px; color: var(--title); }
+.hatch-memory .memory-heading.small { font-size: 14px; margin-top: 18px; }
+.hatch-memory .set-note { margin: 8px 0 14px; }
+.memory-add { display:flex; flex-direction:column; gap:9px; margin:14px 0; }
+.memory-add label { font-size:13px; font-weight:600; color:var(--title); }
+.memory-add textarea { padding:11px; border:1px solid var(--line); border-radius:12px; color:var(--title); background:var(--card); font:inherit; resize:vertical; box-sizing:border-box; }
+.memory-add button,.memory-row button,.memory-error button { align-self:flex-end; border:1px solid var(--line); background:var(--card); color:var(--title); font:inherit; font-size:13px; font-weight:600; cursor:pointer; border-radius:12px; padding:9px 14px; min-height:44px; }
+.memory-add button[type=submit] { color:white; background:#6B4FD8; border-color:#6B4FD8; }
+.memory-add button:disabled,.memory-row button:disabled { opacity:.5; cursor:default; }
+.memory-row { display:flex; align-items:center; gap:12px; justify-content:space-between; padding:12px 0; border-top:1px solid var(--line); font-size:14px; overflow-wrap:anywhere; }
+.memory-row button { flex:none; align-self:center; }
+.memory-error { color:var(--title); font-size:13px; }

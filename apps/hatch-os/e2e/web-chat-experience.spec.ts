@@ -23,8 +23,60 @@ test("composer, live progress and citation chips reflect the actual chat state",
     ] } });
   });
   await page.locator("form.composer").getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByRole("status")).toHaveText("Reading sample budget");
+  await expect(page.getByRole("status")).toContainText("Reading sample budget");
   await expect(page.locator(".bubble.agent").last()).toContainText("Sample budget");
   await expect(page.locator(".source-pills").getByRole("link", { name: /Sample budget/ })).toBeVisible();
   await expect(page.locator(".source-pills").getByRole("link", { name: /Unrelated furniture/ })).toHaveCount(0);
+});
+
+test("Stop and retry status controls are clickable in the composer", async ({page})=>{
+  await page.route("**/sw.js", route=>route.abort());
+  await page.goto("/signin");
+  await page.getByRole("button",{name:/Staff preview/}).click();
+  await page.waitForURL(/\/chat/);
+  await page.goto("/chat?agent=general");
+  const got=page.getByRole("button",{name:"Got it"});
+  if(await got.isVisible().catch(()=>false))await got.click();
+  const composer=page.getByRole("textbox",{name:"Message Hatch",exact:true});
+  await expect(composer).toBeVisible();
+  const state={fixture:true,job:{id:"fixture-job"}};
+  await page.route(/\/api\/chat\/?$/,route=>route.fulfill({json:{phase:"wait",state,status:"Waiting in the firm model queue…"}}));
+  await page.route(/\/api\/chat\/step\/?$/,route=>route.fulfill({json:{phase:"wait",state,status:"Waiting in the firm model queue…"}}));
+  let cancellations=0;
+  await page.route(/\/api\/chat\/cancel\/?$/,route=>{
+    expect(route.request().postDataJSON()).toEqual({state});
+    cancellations++;
+    return route.fulfill({json:{phase:"done",text:"Stopped.",cancelled:true}});
+  });
+  await composer.fill("Synthetic cancellation QA");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  const stop=page.getByRole("button",{name:"Stop reply"});
+  await expect(stop).toBeVisible();
+  expect(await stop.evaluate(el=>getComputedStyle(el).pointerEvents)).toBe("auto");
+  await stop.click();
+  await expect(page.locator(".bubble.agent").last()).toContainText("Stopped.");
+  expect(cancellations).toBe(1);
+});
+
+test("memory settings add and forget a stored fact after reload",async({page})=>{
+  await page.route("**/sw.js",route=>route.abort());
+  await page.goto("/signin");
+  await page.getByRole("button",{name:/Staff preview/}).click();
+  await page.waitForURL(/\/chat/);
+  await page.goto("/settings?tab=memory");
+  const got=page.getByRole("button",{name:"Got it"});
+  if(await got.isVisible().catch(()=>false))await got.click();
+  const fact="Fictional tester prefers the Juniper project label.";
+  const input=page.getByLabel("Add something to remember");
+  await expect(input).toBeVisible();
+  await input.fill(fact);
+  await page.getByRole("button",{name:"Remember",exact:true}).click();
+  await expect(page.getByText(fact,{exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(fact,{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:`Forget ${fact}`}).click();
+  await expect(page.getByText(fact,{exact:true})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByLabel("Add something to remember")).toBeVisible();
+  await expect(page.getByText(fact,{exact:true})).toHaveCount(0);
 });
