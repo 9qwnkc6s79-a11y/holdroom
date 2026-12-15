@@ -165,6 +165,8 @@ export function Messenger() {
   const [listSearch, setListSearch] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [booting, setBooting] = useState(true);
+  const [agentLoadError, setAgentLoadError] = useState(false);
+  const [historyLoadError, setHistoryLoadError] = useState(false);
   const [paneTab, setPaneTab] = useState<"details" | "knowledge" | "computer">("computer");
   const [seen, setSeen] = useState<Record<string, string>>({});
   const [account, setAccount] = useState("Partner");
@@ -234,26 +236,40 @@ export function Messenger() {
   }
 
   async function load() {
-    try {
-    const [agentRes, threadRes] = await Promise.all([
-      fetch("/api/agents", { cache: "no-store" }),
-      fetch("/api/threads", { cache: "no-store" }),
-    ]);
-    if (agentRes.ok) {
-      const data = (await agentRes.json()) as { agents?: HatchAgent[] };
-      const server = data.agents || [];
-      const ids = new Set(server.map((item) => item.id));
-      setAgents([...server, ...extraAgents().filter((item) => !ids.has(item.id))]);
-    }
-    const serverThreads = threadRes.ok ? (((await threadRes.json()) as { threads?: ChatThread[] }).threads || []) : [];
-    setThreads((current) => {
-      const merged = mergeThreads(mergeThreads(readTranscripts(), current), serverThreads);
-      writeTranscripts(merged);
-      return merged;
-    });
-    } finally {
-      setBooting(false);
-    }
+    // The roster and history are separate resources. A slow history sync must
+    // never block the assistant list or prevent the user opening an assistant.
+    const agentsLoad = (async () => {
+      try {
+        const response = await fetch("/api/agents", { cache: "no-store", signal: AbortSignal.timeout(12000) });
+        if (!response.ok) throw new Error("Assistant roster unavailable");
+        const data = (await response.json()) as { agents?: HatchAgent[] };
+        const server = data.agents || [];
+        const ids = new Set(server.map((item) => item.id));
+        setAgents([...server, ...extraAgents().filter((item) => !ids.has(item.id))]);
+        setAgentLoadError(false);
+      } catch {
+        setAgentLoadError(true);
+      } finally {
+        setBooting(false);
+      }
+    })();
+    const historyLoad = (async () => {
+      try {
+        const response = await fetch("/api/threads", { cache: "no-store", signal: AbortSignal.timeout(30000) });
+        if (!response.ok) throw new Error("Conversation history unavailable");
+        const serverThreads = ((await response.json()) as { threads?: ChatThread[] }).threads || [];
+        setThreads((current) => {
+          const merged = mergeThreads(mergeThreads(readTranscripts(), current), serverThreads);
+          writeTranscripts(merged);
+          return merged;
+        });
+        setHistoryLoadError(false);
+      } catch {
+        // Keep the existing local transcript, rather than reporting it as empty.
+        setHistoryLoadError(true);
+      }
+    })();
+    await Promise.all([agentsLoad, historyLoad]);
   }
 
   useEffect(() => {
@@ -879,7 +895,9 @@ export function Messenger() {
           ) : null}
           <ul className="rows">
             {booting && !agents.length ? <li className="sec-label">Opening assistants…</li> : null}
-            {!booting && !agents.length ? <li className="sec-label">No assistants yet.</li> : null}
+            {agentLoadError ? <li className="sec-label" role="alert">Couldn’t load assistants. <button type="button" onClick={() => { setBooting(true); setAgentLoadError(false); void load(); }}>Retry</button></li> : null}
+            {historyLoadError && !agent ? <li className="sec-label" role="alert">Couldn’t sync conversation history. <button type="button" onClick={() => { setHistoryLoadError(false); void load(); }}>Retry</button></li> : null}
+            {!booting && !agents.length && !agentLoadError ? <li className="sec-label">No assistants yet.</li> : null}
             {query && !roster.length && agents.length ? <li className="sec-label">No matches.</li> : null}
             {leadRows.map(agentRow)}
             {[...grouped.entries()].map(([label, items]) => (
@@ -1100,6 +1118,7 @@ export function Messenger() {
                   </button>
                 ) : null}
                 {statusNote ? <p className="working working-bar" role="status">{statusNote}</p> : streaming ? <p className="working working-bar" role="status">Working…</p> : null}
+                {historyLoadError ? <p className="working working-bar" role="alert">Couldn’t sync conversation history. <button type="button" onClick={() => { setHistoryLoadError(false); void load(); }}>Retry</button></p> : null}
                 {reply ? (
                   <p className="replying">
                     {reply}

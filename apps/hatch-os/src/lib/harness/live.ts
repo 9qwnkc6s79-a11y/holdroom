@@ -24,7 +24,7 @@ import { agentLlmConfig, llmConfig, type LlmEndpoint } from "../llm.ts";
 import { readRunpodHealth, readRunpodJob, runpodEndpointId, runpodWaitNote, submitRunpodChat } from "../runpod-jobs.ts";
 import { appendThreadMessages, createThread, getThread, recordAuditEntry, resolveAgent } from "../store.ts";
 import { buildLongThreadContext, withAttachmentText } from "../thread-history.ts";
-import { ensureThreadScoped, saveThreadScoped } from "../thread-store.ts";
+import { ensureThreadScoped, getThreadScoped, saveThreadScoped } from "../thread-store.ts";
 import { thinkingOffExtras } from "../think.ts";
 import type { ApprovalCard, ChatAttachment, EmailDraftCard, Source, ToolEvent, TurnAnchor } from "../types.ts";
 import { scrubVaultSecrets } from "../vault.ts";
@@ -358,8 +358,7 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
   const workspaceId = migrateWorkspaceId(input.departmentId || input.roomId || NORTH_DESK);
   const query = input.query.trim();
   const agent = resolveAgent(input.agentId);
-  if (input.threadId) await ensureThreadScoped(scope, input.threadId);
-  const existing = input.threadId ? getThread(input.threadId) : null;
+  const existing = input.threadId ? await getThreadScoped(scope, input.threadId) : null;
   const thread = existing || createThread(workspaceId, query.slice(0, 42), agent.id);
   const priorMessages = thread.messages || [];
   const longCtx = buildLongThreadContext(withAttachmentText(priorMessages), { maxMessages: 8, maxChars: 9000 });

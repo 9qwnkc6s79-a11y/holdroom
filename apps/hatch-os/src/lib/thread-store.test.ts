@@ -9,6 +9,7 @@ import {
   deleteThreadScoped,
   deleteUploadScoped,
   getThreadScoped,
+  ensureThreadScoped,
   hydrateUploadsScoped,
   listThreadsScoped,
   loadUploadScoped,
@@ -55,8 +56,11 @@ describe("scoped thread and upload persistence", () => {
     const listA = await listThreadsScoped("HATCH-AH7G");
     assert.ok(listA.some((t) => t.id === created.id && t.title === "Little Elm Monument Sign"));
 
-    // Different scope must not see HATCH-AH7G's thread from beta-store
-    removeThreadRecord(created.id);
+    // A different account cannot access a thread even when a previous
+    // request has hydrated it into this process's warm global store.
+    assert.equal(await getThreadScoped("OTHER-SCOPE", created.id), null);
+    assert.equal(await ensureThreadScoped("OTHER-SCOPE", created.id), null);
+    assert.equal(await deleteThreadScoped("OTHER-SCOPE", created.id), false);
     const listB = await listThreadsScoped("OTHER-SCOPE");
     assert.equal(listB.some((t) => t.id === created.id), false);
 

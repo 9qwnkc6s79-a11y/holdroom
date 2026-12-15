@@ -3,7 +3,6 @@ import { ENTERPRISE, NORTH_DESK, isEnterprise, migrateWorkspaceId } from "./depa
 import {
   createThread,
   getThread,
-  listThreads,
   removeFile,
   removeThreadRecord,
   setLibraryFlag,
@@ -29,10 +28,15 @@ function uploadsFolder(scope: string) {
   return `uploads/${scopeKey(scope)}`;
 }
 
+const cachedThreadOwners = new Map<string, string>();
+
 export async function saveThreadScoped(scope: string, thread: ChatThread | null | undefined): Promise<ChatThread | null> {
   if (!thread?.id) return null;
+  const owner = cachedThreadOwners.get(thread.id);
+  if (owner && owner !== scopeKey(scope)) throw new Error("Thread is not available in this account.");
   const saved = upsertThreadRecord(thread);
   await saveRecord(threadsFolder(scope), safeId(saved.id), saved);
+  cachedThreadOwners.set(saved.id, scopeKey(scope));
   return saved;
 }
 
@@ -44,6 +48,7 @@ export async function createThreadScoped(
 ): Promise<ChatThread> {
   const thread = createThread(migrateWorkspaceId(departmentId), title, agentId);
   await saveRecord(threadsFolder(scope), safeId(thread.id), thread);
+  cachedThreadOwners.set(thread.id, scopeKey(scope));
   return thread;
 }
 
@@ -51,28 +56,28 @@ export async function getThreadScoped(scope: string, threadId: string): Promise<
   if (!threadId) return null;
   const remote = await readRecord<ChatThread>(threadsFolder(scope), safeId(threadId));
   if (remote?.id) {
-    return upsertThreadRecord(remote);
+    const hydrated = upsertThreadRecord(remote);
+    cachedThreadOwners.set(hydrated.id, scopeKey(scope));
+    return hydrated;
   }
-  const local = getThread(threadId);
-  return local;
+  return null;
 }
 
 export async function ensureThreadScoped(scope: string, threadId: string): Promise<ChatThread | null> {
-  const local = getThread(threadId);
+  const local = cachedThreadOwners.get(threadId) === scopeKey(scope) ? getThread(threadId) : null;
   if (local) return local;
   return getThreadScoped(scope, threadId);
 }
 
 export async function listThreadsScoped(scope: string, departmentId?: DepartmentId): Promise<ChatThread[]> {
   const persisted = await readRecords<ChatThread>(threadsFolder(scope));
+  // Listing history is read-only, and each record belongs to the requested
+  // scope. Do not hydrate every thread into the process-wide store or mix in
+  // its unrelated local threads; individual reads hydrate their own record.
   const byId = new Map<string, ChatThread>();
   for (const thread of persisted) {
     if (!thread?.id) continue;
-    const hydrated = upsertThreadRecord(thread);
-    byId.set(hydrated.id, hydrated);
-  }
-  for (const local of listThreads()) {
-    if (!byId.has(local.id)) byId.set(local.id, local);
+    byId.set(thread.id, { ...thread, departmentId: migrateWorkspaceId(thread.departmentId || NORTH_DESK), messages: Array.isArray(thread.messages) ? thread.messages : [] });
   }
   const targetDept = departmentId ? migrateWorkspaceId(departmentId) : undefined;
   return [...byId.values()]
@@ -83,7 +88,9 @@ export async function listThreadsScoped(scope: string, departmentId?: Department
 
 export async function deleteThreadScoped(scope: string, threadId: string): Promise<boolean> {
   const existing = await getThreadScoped(scope, threadId);
+  if (!existing) return false;
   await deleteRecord(threadsFolder(scope), safeId(threadId));
+  cachedThreadOwners.delete(threadId);
   const removed = removeThreadRecord(threadId);
   return Boolean(existing || removed);
 }
