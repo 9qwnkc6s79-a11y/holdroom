@@ -6,6 +6,7 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
+import { lookupRecentMetadata } from "./recent-metadata.ts";
 import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
 import { isAvailabilityOnly } from "./intent.ts";
 import { listConnectors, refreshAccess, refreshAccessStatus, runConnectorTool } from "../connectors.ts";
@@ -774,6 +775,9 @@ async function microsoftReadAccess(scope: string) {
 
 export function liveTools(scope: string, opts: { kinds: Set<string>; dateRange?: { from: string; to: string } }): HarnessTools {
   return {
+    async recentMetadata(request) {
+      return lookupRecentMetadata(request, await refreshAccessStatus(scope, "google"));
+    },
     async search(source: SourceKind, query: string): Promise<SearchResult> {
       if (source === "mail") {
         const errors: SearchResult[] = [];

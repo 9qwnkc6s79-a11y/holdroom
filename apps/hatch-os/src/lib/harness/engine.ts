@@ -1,3 +1,5 @@
+import type { RecentMetadataRequest, RecentMetadataResult } from "./recent-metadata.ts";
+import { resolveTimeZone, todayIsoInZone } from "./user-context.ts";
 import { calculate, isCalculatorRequest, renderCalculatorResults } from "./calculator.ts";
 /**
  * The Hatch agent loop: understand -> gather -> (model <-> tools)* -> answer.
@@ -100,6 +102,7 @@ export interface SourceError {
 }
 
 export interface HarnessTools {
+  recentMetadata?(request: RecentMetadataRequest): Promise<RecentMetadataResult>;
   search(source: SourceKind, query: string, opts: { timeFilter?: string }): Promise<SearchResult>;
   read(source: SourceKind, ref: string, title?: string): Promise<ReadResult>;
 }
@@ -638,6 +641,33 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     return { kind: "remember", fact: state.intent.fact };
   }
   if (state.phase === "done") return { kind: "done", text: state.answer || "", emailDraft: state.emailDraft };
+  if (state.phase === "gather" && state.intent.recentMetadata) {
+    const request = state.intent.recentMetadata;
+    const label = request.provider === "gmail" ? "Gmail" : "Google Drive";
+    const source = request.provider === "gmail" ? "mail" : "files";
+    pushActivity(state.activity, { kind: "searching", label: `Checking latest item in ${label}`, source: activitySource(source, state.connected) });
+    let result: RecentMetadataResult = { ok: false, needsReconnect: !state.connected.includes("google") };
+    try {
+      if (state.connected.includes("google") && deps.tools.recentMetadata) result = await deps.tools.recentMetadata(request);
+    } catch { /* Never mistake a thrown connector error for an empty mailbox. */ }
+    if (!result.ok) {
+      state.answer = formatSourceErrors([{ source, message: "Metadata lookup failed", needsReconnect: result.needsReconnect, timedOut: result.timedOut }], ["google"]);
+    } else {
+      const tz = resolveTimeZone(process.env.HATCH_TIME_ZONE);
+      const item = request.provider === "gmail" ? "received email" : "modified file";
+      if (result.timestamp === null || (request.todayOnly && state.todayIso && todayIsoInZone(new Date(result.timestamp), tz) !== state.todayIso)) {
+        state.answer = `No ${item} was found${request.todayOnly ? " today" : ""} in ${label}.`;
+      } else {
+        const timestamp = new Intl.DateTimeFormat("en-US", { timeZone: tz, dateStyle: "medium", timeStyle: "short" }).format(new Date(result.timestamp));
+        state.answer = `${timestamp} (${tz})`;
+      }
+    }
+    settleActivity(state.activity, result.ok ? "done" : "failed", result.ok && result.timestamp !== null ? 1 : 0);
+    state.usedTools = true;
+    state.phase = "done";
+    pushActivity(state.activity, { kind: "done", label: result.ok ? "Checked source metadata" : "Connector error", status: "done" });
+    return { kind: "done", text: state.answer };
+  }
   if (state.phase === "gather" && calculatorOnly(state)) {
     const rawExpression = state.query.trim().replace(/\?$/, "").trim();
     if (/^[\d.()+*/\s-]+$/.test(rawExpression)) {

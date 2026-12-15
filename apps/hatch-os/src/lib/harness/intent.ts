@@ -5,6 +5,7 @@
  *   kind=status_brief, sources=[mail, files, library],
  *   queries=['"monument sign" "downtown office"', 'monument sign downtown office', 'monument OR signage ...'].
  */
+import { detectRecentMetadata, type RecentMetadataRequest } from "./recent-metadata.ts";
 import { matchEntities, normalize, rememberRequest, type EntityMatch, type FirmMemory } from "./memory.ts";
 
 export type IntentKind = "remember" | "status_brief" | "find" | "draft_reply" | "schedule" | "chat";
@@ -40,6 +41,7 @@ export interface Intent {
   selfContained?: boolean;
   /** A request for the number of calendar events, not their contents. */
   calendarCount?: boolean;
+  recentMetadata?: RecentMetadataRequest;
 }
 
 const FILLER = [
@@ -248,6 +250,14 @@ export function analyzeIntent(
     };
   }
 
+  const recentMetadata = detectRecentMetadata(raw);
+  if (recentMetadata) {
+    const source = recentMetadata.provider === "gmail" ? "mail" : "files";
+    return { kind: "find", needsTools: connected.has("google"), sources: connected.has("google") ? [source] : [],
+      recentMetadata, entities: [], terms: [], phrases: [], queries: [], followUp: false,
+      answerShape: "Report the latest item timestamp only; never expose its contents." };
+  }
+
   const driveCalendar = /\b(?:social|content|editorial|marketing|posting|campaign|promo|holiday)(?:\s+media)?\s+calendar\b/.test(lower);
   let kind: IntentKind = "chat";
   if (/\b(up to speed|catch me up|status|where (are|do) we|where.*stand|what'?s? (going on|happening|the latest|new)|latest on|update on|any (news|word|update)|recap|summar|brief me|rundown|lowdown|progress)\b/.test(lower)) kind = "status_brief";
@@ -417,6 +427,16 @@ export function analyzeIntent(
   else if (kind === "schedule") sources = ["calendar", ...(entities.some((e) => e.kind === "person") ? (["mail"] as SourceKind[]) : [])];
   const ambiguousOrTimed = /\b(meeting|call|walkthrough|install|deadline|due|submit|submission)\b/.test(lower) || (!entities.length && terms.length <= 2);
   if ((kind === "status_brief" || kind === "find") && ambiguousOrTimed && !sources.includes("calendar")) sources.push("calendar");
+  // A named provider is an explicit source constraint, not a hint to search
+  // unrelated private services when results are scarce. Keep broad research
+  // for cross-source requests and unnamed sources.
+  const primaryAsk = raw.split(/[.!?\n]/, 1)[0];
+  const namesMail = /\b(?:gmail|outlook(?: mail)?)\b/i.test(primaryAsk);
+  const namesFiles = /\b(?:google drive|onedrive)\b/i.test(primaryAsk);
+  const crossSource = /\b(?:compare|cross[- ]?check|correlate|and\s+(?:my\s+|our\s+|the\s+)?(?:email|mail|files?|documents?|calendar))\b/i.test(primaryAsk);
+  if ((kind === "find" || kind === "status_brief") && !crossSource && namesMail !== namesFiles) {
+    sources = namesMail ? ["mail"] : ["files"];
+  }
   sources = sources.filter((s) => (s === "mail" ? hasMail : s === "files" ? hasFiles : s === "calendar" ? hasCalendar : true));
 
   const needsTools = kind !== "chat" && (sources.length > 0 || kind === "draft_reply");
