@@ -281,6 +281,24 @@ test("chat turns skip tool schemas and firm-library prompt rules; casual asks st
   }
 });
 
+test("plain chat retains scoped memory and earlier conversation context without tools", () => {
+  const memory = { ...emptyMemory(), preferences: ["Prefer understated designs over playful ones."] };
+  const state = initHarness({
+    query: "write a haiku about cold brew",
+    connected: ["google"],
+    memory,
+    earlierSummary: "User asked: Use navy rather than red.",
+  });
+  assert.equal(state.intent.kind, "chat");
+  assert.equal(state.intent.needsTools, false);
+  const req = buildRequest(state, "ask", false);
+  assert.equal(req.nativeTools, undefined);
+  assert.match(req.messages[0].content, /Prefer understated designs over playful ones/);
+  assert.match(req.messages[0].content, /Use navy rather than red/);
+  assert.ok(!req.messages[0].content.includes("<tool_call>"));
+  assert.ok(!req.messages[0].content.includes("Example of the target behavior"));
+});
+
 test("social calendar routes to Drive files, cal tmrw drops cal noise, and standards drops submit", () => {
   const social = analyzeIntent("what did we decide for black friday on the social calendar?", { connected: google });
   assert.equal(social.kind, "find");
