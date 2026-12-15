@@ -16,7 +16,7 @@ import { calculate, isCalculatorRequest, renderCalculatorResults } from "./calcu
 import type { EmailDraftCard, TurnAnchor } from "../types.ts";
 import { budgetEvidence, evidenceBudgetChars, type Evidence, type EvidenceMeta, type LaneWindow } from "./context.ts";
 import { newActivityLog, pushActivity, settleActivity, statusLine, SOURCE_LABEL, type ActivityLog, type ActivitySource } from "./events.ts";
-import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, type Intent, type SourceKind } from "./intent.ts";
+import { analyzeIntent, hasOrderRecordText, isAvailabilityOnly, isOrderStatusAsk, retrievalText, type Intent, type SourceKind } from "./intent.ts";
 import { matchEntities, renderMemory, type FirmMemory } from "./memory.ts";
 import { buildSystemPrompt, type HarnessToolSpec } from "./system-prompt.ts";
 import { agreedPlans, buildCorpus, dropUngroundedRelations, statedVisit, verifyAnswer } from "./verify.ts";
@@ -623,7 +623,7 @@ function topicalMail(state: HarnessState) {
 /** "Did anyone email about X?" with only a Drive file is not an email. */
 export function noEmailAnswer(state: HarnessState): string | undefined {
   if (state.intent.kind === "draft_reply" || state.intent.kind === "chat" || state.intent.kind === "schedule") return undefined;
-  const q = state.query;
+  const q = retrievalText(state.query);
   if (!/\b(?:e-?mails?|emailed|inbox|gmail)\b/i.test(q)) return undefined;
   if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
   if (topicalMail(state).length) return undefined;
@@ -641,6 +641,13 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     return { kind: "remember", fact: state.intent.fact };
   }
   if (state.phase === "done") return { kind: "done", text: state.answer || "", emailDraft: state.emailDraft };
+  if (state.phase === "gather" && state.intent.explicitProvider && !state.connected.includes(state.intent.explicitProvider)) {
+    const provider = state.intent.explicitProvider === "google" ? "Google" : "Microsoft";
+    state.answer = `${provider} is not connected to this Hatch. Connect it in Settings > Connect apps, then I can look there.`;
+    state.phase = "done";
+    pushActivity(state.activity, { kind: "done", label: "Requested app not connected", status: "done" });
+    return { kind: "done", text: state.answer };
+  }
   if (state.phase === "gather" && state.intent.recentMetadata) {
     const request = state.intent.recentMetadata;
     const label = request.provider === "gmail" ? "Gmail" : "Google Drive";
@@ -705,7 +712,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
       const runnable = batch.filter((step) => step.queries[step.tried] !== undefined);
       if (!runnable.length) continue;
       runnable.forEach((step) => {
-        const src = activitySource(step.source, state.connected);
+        const src = activitySource(step.source, selectedConnections(state));
         const query = step.queries[step.tried]!;
         pushActivity(state.activity, {
           kind: step.tried && !step.widened ? "retrying" : "searching",
@@ -741,7 +748,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
             needsReconnect: res.needsReconnect,
           });
         } else if (res.note) {
-          recordSourceError(step.source, { message: res.note, needsReconnect: /reconnect/i.test(res.note) });
+          recordSourceError(step.source, { message: res.note, needsReconnect: /reconnect/i.test(res.note), timedOut: /timed out|timeout/i.test(res.note) });
         }
         if (!res.hits.length) {
           const cap = step.source === "library" ? (state.intent.sources.length === 1 ? 2 : 1) : state.config.maxSearchTries;
@@ -852,7 +859,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     }
     if (!readBatch.length) continue;
     readBatch.forEach((step) => {
-      const src = activitySource(step.source, state.connected);
+      const src = activitySource(step.source, selectedConnections(state));
       pushActivity(state.activity, { kind: "reading", label: `Reading “${shortQ(step.title, 48)}”`, source: src });
     });
     const readResults = await Promise.all(
@@ -902,7 +909,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     const calendarEvidence = state.evidence.some((e) => e.source === "calendar" && !e.shallow && !/^No events in that window\.?$/i.test(e.text.trim()));
     const usableEvidence = assessEvidence(state).kept.some((e) => e.source !== "memory" && !e.shallow && !/^No events in that window\.?$/i.test(e.text.trim()));
     if (state.sourceErrors?.length && (!usableEvidence || (calendarError && !calendarEvidence))) {
-      const msg = formatSourceErrors(state.sourceErrors, state.connected);
+      const msg = formatSourceErrors(state.sourceErrors, selectedConnections(state));
       state.answer = msg;
       state.phase = "done";
       pushActivity(state.activity, { kind: "done", label: "Connector error", status: "done" });
@@ -911,7 +918,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     if (state.intent.calendarCount) {
       const calendar = state.evidence.find((e) => e.source === "calendar");
       if (state.sourceErrors?.length || !calendar) {
-        state.answer = state.sourceErrors?.length ? formatSourceErrors(state.sourceErrors, state.connected) : "I couldn't read your calendar, so I can't confirm the number of events.";
+        state.answer = state.sourceErrors?.length ? formatSourceErrors(state.sourceErrors, selectedConnections(state)) : "I couldn't read your calendar, so I can't confirm the number of events.";
       } else {
         const count = /^No events in that window\.?$/i.test(calendar.text.trim()) ? 0 : calendar.text.split("\n").filter((line) => line.trim()).length;
         state.answer = count === 0 ? "There are no events in that calendar window." : `There ${count === 1 ? "is" : "are"} ${count} event${count === 1 ? "" : "s"} in that calendar window.`;
@@ -1040,6 +1047,10 @@ function protocolFor(state: HarnessState, lane: Lane, finalPass: boolean): "text
   return state.config.toolProtocol[lane];
 }
 
+function selectedConnections(state: HarnessState): string[] {
+  return state.intent.explicitProvider ? [state.intent.explicitProvider] : state.connected;
+}
+
 function sourceDisplayName(source: SourceKind, connected: string[]): string {
   if (source === "mail") return connected.includes("google") ? "Gmail" : connected.includes("microsoft") ? "Outlook" : "Email";
   if (source === "files") return connected.includes("google") ? "Google Drive" : "OneDrive";
@@ -1060,7 +1071,7 @@ function formatSourceErrors(errors: SourceError[], connected: string[]): string 
 function assessEvidence(state: HarnessState): { kept: Evidence[]; guidance: string } {
   const notes: string[] = [];
   if (state.sourceErrors?.length) {
-    const errSummary = state.sourceErrors.map((e) => `${sourceDisplayName(e.source, state.connected)}: ${e.message}${e.needsReconnect ? " (needs reconnect in Settings > Connect apps)" : ""}`).join("; ");
+    const errSummary = state.sourceErrors.map((e) => `${sourceDisplayName(e.source, selectedConnections(state))}: ${e.message}${e.needsReconnect ? " (needs reconnect in Settings > Connect apps)" : ""}`).join("; ");
     notes.push(`CONNECTOR ERROR: ${errSummary}. Report this outage/timeout honestly to the user and NEVER claim nothing exists in a source that failed to respond.`);
   }
   const anchoredActive = Boolean(state.anchor && (state.intent.followUp || state.intent.kind === "draft_reply"));
@@ -2114,7 +2125,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
   // Plain conversation is not a source-grounded task. Never inject old work facts.
   if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
   if (!draft && state.sourceErrors?.length && /Report this outage\/timeout honestly|CONNECTOR ERROR:/i.test(text)) {
-    return formatSourceErrors(state.sourceErrors, state.connected);
+    return formatSourceErrors(state.sourceErrors, selectedConnections(state));
   }
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {

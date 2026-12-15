@@ -42,6 +42,7 @@ export interface Intent {
   /** A request for the number of calendar events, not their contents. */
   calendarCount?: boolean;
   recentMetadata?: RecentMetadataRequest;
+  explicitProvider?: "google" | "microsoft";
 }
 
 const FILLER = [
@@ -200,13 +201,23 @@ function selfContainedFollowUp(raw: string, history: { role: string; text: strin
   return revision.test(raw) || continuation.test(raw);
 }
 
+/** Preserve the complete ask for the model, but keep response/privacy instructions
+ * out of source queries. This is not a summary: only an unambiguous trailing
+ * output request is removed from the search terms. */
+export function retrievalText(raw: string): string {
+  const responseSuffix = /(?:[.!?;,]\s*|\s+and\s+)(?:please\s+)?(?:(?:tell|give|show|report|return|list)\s+(?:me\s+)?(?:only|just)\b|(?:do not|don't|never)\s+(?:include|mention|show|reveal|disclose|print|return)\b|if\s+(?:you|the (?:app|connector))\s+(?:cannot|can't|couldn't|is not|isn't)\b)/i;
+  const boundary = raw.search(responseSuffix);
+  return boundary > 0 ? raw.slice(0, boundary).trim() : raw;
+}
+
 export function analyzeIntent(
   query: string,
   opts: { memory?: FirmMemory | null; connected?: Set<string>; history?: { role: string; text: string }[]; todayIso?: string; depth?: number } = {},
 ): Intent {
   const raw = String(query || "").trim();
   // Phone-typing shorthand the user will never search for literally.
-  const lower = normalize(raw)
+  const searchRaw = retrievalText(raw);
+  const lower = normalize(searchRaw)
     .replace(/\b(?:wat|wut|wht|waht|whta)\b/g, "what")
     .replace(/\b(?:abt|bout)\b/g, "about")
     .replace(/\b(?:pls|plz)\b/g, "please")
@@ -265,7 +276,7 @@ export function analyzeIntent(
   else if (!driveCalendar && /\b(cal|calendar|schedule|meeting|meetings|appointment|free|busy|available|availability|when am i|whats on|what's on)\b/.test(lower)) kind = "schedule";
   else if (driveCalendar || /\b(find|where is|wheres|look up|lookup|pull up|did .{1,30} (send|say|reply|email)|what did|who (sent|said|is)|do (i|we) have|search|dig up|locate|the (pdf|doc|contract|quote|invoice|email|file))\b/.test(lower)) kind = "find";
 
-  const entities = matchEntities(raw, opts.memory);
+  const entities = matchEntities(searchRaw, opts.memory);
 
   let stripped = lower;
   for (const re of FILLER) stripped = stripped.replace(re, " ");
@@ -430,12 +441,23 @@ export function analyzeIntent(
   // A named provider is an explicit source constraint, not a hint to search
   // unrelated private services when results are scarce. Keep broad research
   // for cross-source requests and unnamed sources.
-  const primaryAsk = raw.split(/[.!?\n]/, 1)[0];
+  const primaryAsk = searchRaw;
   const namesMail = /\b(?:gmail|outlook(?: mail)?)\b/i.test(primaryAsk);
   const namesFiles = /\b(?:google drive|onedrive)\b/i.test(primaryAsk);
   const crossSource = /\b(?:compare|cross[- ]?check|correlate|and\s+(?:my\s+|our\s+|the\s+)?(?:email|mail|files?|documents?|calendar))\b/i.test(primaryAsk);
+  let explicitProvider: Intent["explicitProvider"];
   if ((kind === "find" || kind === "status_brief") && !crossSource && namesMail !== namesFiles) {
     sources = namesMail ? ["mail"] : ["files"];
+    const google = /\b(?:gmail|google drive)\b/i.test(primaryAsk);
+    const microsoft = /\b(?:outlook|onedrive)\b/i.test(primaryAsk);
+    if (google !== microsoft) explicitProvider = google ? "google" : "microsoft";
+  } else if (kind === "schedule" && !crossSource) {
+    const google = /\bgoogle calendar\b/i.test(primaryAsk);
+    const microsoft = /\b(?:outlook|microsoft) calendar\b/i.test(primaryAsk);
+    if (google !== microsoft) {
+      explicitProvider = google ? "google" : "microsoft";
+      sources = ["calendar"];
+    }
   }
   sources = sources.filter((s) => (s === "mail" ? hasMail : s === "files" ? hasFiles : s === "calendar" ? hasCalendar : true));
 
@@ -453,22 +475,23 @@ export function analyzeIntent(
             : "Reply naturally in 1-3 short sentences (or just the direct answer for math/thanks). No preamble, no briefing template, no bullet list unless needed.";
 
   let dateRange: Intent["dateRange"];
+  const dateWords = normalize(raw).replace(/\b(?:tmrw|tmr|tomm?or?ow)\b/g, "tomorrow");
   if (opts.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(opts.todayIso)) {
     const base = new Date(`${opts.todayIso}T12:00:00Z`);
     const day = (n: number) => new Date(base.getTime() + n * 86400000).toISOString().slice(0, 10);
-    const explicit = explicitCalendarDate(lower, opts.todayIso);
+    const explicit = explicitCalendarDate(dateWords, opts.todayIso);
     if (explicit) dateRange = explicit;
-    else if (/\b(tmrw|tmr|tomorrow)\b/.test(lower)) dateRange = { from: day(1), to: day(1) };
-    else if (/\btoday\b/.test(lower)) dateRange = { from: day(0), to: day(0) };
-    else if (/\bnext week\b/.test(lower)) dateRange = { from: day(7 - base.getUTCDay() + 1), to: day(7 - base.getUTCDay() + 7) };
-    else if (/\b(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday)?\b/.test(lower) && (kind === "schedule" || followUp)) {
-      const m = lower.match(/\b(sun|mon|tue|wed|thu|fri|sat)/)!;
+    else if (/\b(tmrw|tmr|tomorrow)\b/.test(dateWords)) dateRange = { from: day(1), to: day(1) };
+    else if (/\btoday\b/.test(dateWords)) dateRange = { from: day(0), to: day(0) };
+    else if (/\bnext week\b/.test(dateWords)) dateRange = { from: day(7 - base.getUTCDay() + 1), to: day(7 - base.getUTCDay() + 7) };
+    else if (/\b(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|rsday|urday)?\b/.test(dateWords) && (kind === "schedule" || followUp)) {
+      const m = dateWords.match(/\b(sun|mon|tue|wed|thu|fri|sat)/)!;
       const target = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"].indexOf(m[1]);
       const ahead = (target - base.getUTCDay() + 7) % 7;
-      const offset = /\b(last|past)\b/.test(lower) ? ahead - 7 : /\bnext\b/.test(lower) && ahead < 7 ? ahead + (ahead === 0 ? 7 : 0) : ahead;
+      const offset = /\b(last|past)\b/.test(dateWords) ? ahead - 7 : /\bnext\b/.test(dateWords) && ahead < 7 ? ahead + (ahead === 0 ? 7 : 0) : ahead;
       dateRange = { from: day(offset), to: day(offset) };
     }
-    else if (/\bthis week\b/.test(lower) && kind === "schedule") dateRange = { from: day(0), to: day(6 - base.getUTCDay() + 1) };
+    else if (/\bthis week\b/.test(dateWords) && kind === "schedule") dateRange = { from: day(0), to: day(6 - base.getUTCDay() + 1) };
   }
 
   const calendarCount = kind === "schedule" && Boolean(dateRange) &&
@@ -476,7 +499,7 @@ export function analyzeIntent(
       /\b(?:calendar\s+)?events?\s*[,;]?\s+and\s+(?:just\s+|only\s+)?(?:the\s+)?(?:number|count)\b/i.test(raw)) &&
     !/\b(?:events?\s+(?:with|about|named|containing|titled)|only events?\s+for)\b/i.test(raw);
   if (calendarCount) sources = hasCalendar ? ["calendar"] : [];
-  return { kind, needsTools, sources, dateRange, calendarCount, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+  return { kind, needsTools, sources, dateRange, calendarCount, explicitProvider, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
 }
 
 const MONTH_NUM: Record<string, number> = {

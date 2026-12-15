@@ -163,7 +163,8 @@ function endpointFor(lane: Lane, profile?: string): LlmEndpoint {
 }
 
 function deps(state: HarnessLiveState, startedAt: number) {
-  const kinds = new Set(state.harness.connected);
+  const provider = state.harness.intent.explicitProvider;
+  const kinds = new Set(provider ? state.harness.connected.filter(kind => kind === provider) : state.harness.connected);
   const tools = liveTools(state.testerCode, { kinds, dateRange: state.harness.intent.dateRange });
   return { tools, runNamed: liveRunNamed(state.testerCode, tools), outOfTime: () => Date.now() - startedAt > 40_000 };
 }

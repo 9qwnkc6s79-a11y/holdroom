@@ -6,6 +6,7 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
+import { combineSearchResults } from "./search-results.ts";
 import { lookupRecentMetadata } from "./recent-metadata.ts";
 import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
 import { isAvailabilityOnly } from "./intent.ts";
@@ -280,7 +281,7 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
         needsReconnect: firstErr.needsReconnect,
       };
     }
-    return { ok: true, hits: [] };
+    return { ok: false, hits: [], error: "No usable Google account is connected.", needsReconnect: true };
   }
 
   const perAccount = await Promise.all(
@@ -331,7 +332,9 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
           url: gmailThreadUrl(threadId, account.email),
         });
       });
-      return { ok: true as const, hits };
+      const partial = metas.find(meta => !meta.ok || !meta.data.messages?.length);
+      if (partial && !hits.length) return { ok: false as const, err: partial.ok ? {ok:false as const,error:"Gmail message metadata was missing"} : partial, hits };
+      return { ok: true as const, hits, note: partial ? "Some Gmail message metadata could not be read." : undefined };
     }),
   );
 
@@ -347,7 +350,10 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
       needsReconnect: f?.err.authError,
     };
   }
-  const warn = errors[0]?.message || (failed[0] && "err" in failed[0] ? failed[0].err.error : undefined);
+  const partial = perAccount.find(r => r.ok && r.note);
+  const warn = errors[0]?.message ||
+    (failed[0] && "err" in failed[0] ? (failed[0].err.authError ? "A Gmail account needs to be reconnected." : failed[0].err.error) : undefined) ||
+    (partial && "note" in partial ? partial.note : undefined) || (accounts.length > usable.length ? "Not all Gmail accounts were searched." : undefined);
   return { ok: true, hits, note: warn };
 }
 
@@ -464,7 +470,7 @@ async function driveSearch(scope: string, query: string): Promise<SearchResult> 
     if (firstErr) {
       return { ok: false, hits: [], error: firstErr.message, timedOut: firstErr.reason === "timeout", needsReconnect: firstErr.needsReconnect };
     }
-    return { ok: true, hits: [] };
+    return { ok: false, hits: [], error: "No usable Google account is connected.", needsReconnect: true };
   }
   const q = driveQuery(query);
   if (!q) return { ok: true, hits: [] };
@@ -494,7 +500,7 @@ async function driveSearch(scope: string, query: string): Promise<SearchResult> 
     const f = failed[0] as { err: Extract<JsonResult<unknown>, { ok: false }> };
     return { ok: false, hits: [], error: f.err.error, timedOut: f.err.timedOut, needsReconnect: f.err.authError };
   }
-  return { ok: true, hits, note: errors[0]?.message };
+  return { ok: true, hits, note: errors[0]?.message || (failed.length ? "A Drive account did not complete the search." : accounts.length > usable.length ? "Not all Drive accounts were searched." : undefined) };
 }
 
 async function driveRead(
@@ -592,7 +598,7 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
     if (firstErr) {
       return { ok: false, hits: [], error: firstErr.message, timedOut: firstErr.reason === "timeout", needsReconnect: firstErr.needsReconnect };
     }
-    return { ok: true, hits: [] };
+    return { ok: false, hits: [], error: "No usable Google account is connected.", needsReconnect: true };
   }
   const timeMin = range ? new Date(`${range.from}T00:00:00-06:00`).toISOString() : new Date().toISOString();
   const timeMax = range ? new Date(`${range.to}T23:59:59-06:00`).toISOString() : new Date(Date.now() + 14 * 86400000).toISOString();
@@ -636,7 +642,7 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
     const f = failed[0] as { err: Extract<JsonResult<unknown>, { ok: false }> };
     return { ok: false, hits: [], error: f.err.error, timedOut: f.err.timedOut, needsReconnect: f.err.authError };
   }
-  return { ok: true, hits, note: errors[0]?.message || (failed.length ? "Some calendar accounts did not respond." : perAccount.some((result) => result.ok && result.truncated) ? "Calendar result is incomplete." : undefined) };
+  return { ok: true, hits, note: errors[0]?.message || (failed.length ? "Some calendar accounts did not respond." : perAccount.some((result) => result.ok && result.truncated) ? "Calendar result is incomplete." : accounts.length > usable.length ? "Not all calendar accounts were searched." : undefined) };
 }
 
 async function outlookSearch(scope: string, query: string): Promise<SearchResult> {
@@ -780,25 +786,25 @@ export function liveTools(scope: string, opts: { kinds: Set<string>; dateRange?:
     },
     async search(source: SourceKind, query: string): Promise<SearchResult> {
       if (source === "mail") {
-        const errors: SearchResult[] = [];
-        const hits: Hit[] = [];
+        const results: SearchResult[] = [];
+        let hits = 0;
         if (opts.kinds.has("google")) {
-          const g = await gmailSearch(scope, query);
-          if (g.ok) hits.push(...g.hits);
-          else errors.push(g);
+          const result = await gmailSearch(scope, query);
+          results.push(result);
+          hits += result.hits.length;
         }
-        if (!hits.length && opts.kinds.has("microsoft")) {
-          const m = await outlookSearch(scope, query);
-          if (m.ok) hits.push(...m.hits);
-          else errors.push(m);
+        if (!hits && opts.kinds.has("microsoft")) {
+          const result = await outlookSearch(scope, query);
+          results.push(result);
+          hits += result.hits.length;
         }
-        if (!hits.length && opts.kinds.has("email")) {
+        if (!hits && opts.kinds.has("email")) {
           const r = await runConnectorTool(scope, "email_search", { query }, false);
-          if (r.event.ok && r.extra && !/No mail matched/i.test(r.extra)) hits.push({ title: `Mailbox search: ${query}`, body: r.extra });
-          else if (!r.event.ok) errors.push({ ok: false, hits: [], error: r.event.detail });
+          if (r.event.ok && r.extra && !/No mail matched/i.test(r.extra)) results.push({ ok: true, hits: [{ title: `Mailbox search: ${query}`, body: r.extra }] });
+          else if (!r.event.ok) results.push({ ok: false, hits: [], error: r.event.detail });
+          else results.push({ ok: true, hits: [] });
         }
-        if (!hits.length && errors.length) return errors[0];
-        return { ok: true, hits };
+        return combineSearchResults(results);
       }
       if (source === "files" || source === "calendar") {
         const lookups: Promise<SearchResult>[] = [];
@@ -809,18 +815,19 @@ export function liveTools(scope: string, opts: { kinds: Set<string>; dateRange?:
           return source === "files" ? graphDriveSearch(account.accessToken, query) : graphCalendarSearch(account.accessToken, query, opts.dateRange);
         })());
         const results = await Promise.all(lookups);
-        const successful = results.filter((result) => result.ok);
-        if (!successful.length) return results[0] || { ok: false, hits: [], error: "No applicable connector is linked." };
-        const incomplete = results.find((result) => !result.ok || result.note);
-        return { ok: true, hits: successful.flatMap((result) => result.hits), note: incomplete ? incomplete.note || (incomplete.needsReconnect ? "One connector needs to be reconnected." : "One connector did not respond.") : undefined };
+        return combineSearchResults(results);
       }
       const passages = [...(await searchLibraryPassages(scope, query)), ...retrieveFirm(query, 4)];
       return { ok: true, hits: passages.map((p) => ({ title: p.file, body: p.snippet })) };
     },
     async read(source: SourceKind, ref: string) {
-      if (source === "mail") return ref.startsWith("o:") ? outlookRead(scope, ref) : gmailRead(scope, ref);
+      if (source === "mail") {
+        if (ref.startsWith("o:")) return opts.kinds.has("microsoft") ? outlookRead(scope, ref) : {ok:false,text:"",error:"That reference is not in the requested email service."};
+        return opts.kinds.has("google") ? gmailRead(scope, ref) : {ok:false,text:"",error:"That reference is not in the requested email service."};
+      }
       if (source === "files") {
-        if (!ref.startsWith("od:")) return driveRead(scope, ref);
+        if (!ref.startsWith("od:")) return opts.kinds.has("google") ? driveRead(scope, ref) : {ok:false,text:"",error:"That reference is not in the requested file service."};
+        if (!opts.kinds.has("microsoft")) return {ok:false,text:"",error:"That reference is not in the requested file service."};
         const { account, ...failure } = await microsoftReadAccess(scope);
         return account ? graphDriveRead(account.accessToken, ref.slice(3)) : { ok: false, text: "", ...failure };
       }
