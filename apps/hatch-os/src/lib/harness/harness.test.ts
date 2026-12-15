@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { analyzeIntent } from "./intent.ts";
 import { buildSystemPrompt } from "./system-prompt.ts";
-import { addFact, emptyMemory, matchEntities, rememberRequest, sanitizeMemory } from "./memory.ts";
+import { addFact, emptyMemory, matchEntities, rememberRequest, renderMemory, sanitizeMemory } from "./memory.ts";
 import { budgetEvidence, compactThread, formatCsvForModel, stripQuoted } from "./context.ts";
 import { applyModelOutput, buildRequest, cleanAnswer, initHarness, runToCompletion, advance } from "./engine.ts";
 import { buildLongThreadContext } from "../thread-history.ts";
@@ -55,6 +55,26 @@ test("remember requests are captured and stored as facts", () => {
   assert.equal(mem.facts.length, 1);
   assert.equal(sanitizeMemory({ people: [{ name: "A", evil: 1 }], facts: "x" }).people[0].name, "A");
   assert.equal(matchEntities("ping lil elm", FIXTURE_MEMORY)[0]?.name, "Little Elm");
+});
+
+test("a crowded firm memory retains preferences, relevant facts, and matched entities within budget", () => {
+  const memory = {
+    ...emptyMemory(),
+    projects: Array.from({ length: 12 }, (_, i) => ({ name: `Synthetic project ${i}`, status: "A".repeat(300) })),
+    people: [{ name: "Synthetic contact", role: "Project lead" }],
+    preferences: ["Use a plain editorial style."],
+    facts: [
+      { text: "The marigold deadline was moved to Friday.", at: "2026-01-01" },
+      ...Array.from({ length: 20 }, (_, i) => ({ text: `Synthetic unrelated note ${i}.`, at: "2026-02-01" })),
+    ],
+  };
+  const matches = matchEntities("Synthetic contact", memory);
+  const block = renderMemory(memory, matches, 600, "What did we decide about the marigold deadline?");
+  assert.ok(block.length <= 600);
+  assert.match(block, /Synthetic contact/);
+  assert.match(block, /Use a plain editorial style/);
+  assert.match(block, /marigold deadline was moved to Friday/);
+  assert.ok(block.split("\n").every(line => /^(Person:|Project:|Preference:|Remembered:|Place:|Firm:|You are helping)/.test(line)));
 });
 
 test("thread compaction drops quoted replies and keeps the newest message whole", () => {

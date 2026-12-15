@@ -300,7 +300,7 @@ export function initHarness(input: InitInput): HarnessState {
     connected: input.connected,
     firmName: input.memory?.firmName,
     userName: input.memory?.user?.name,
-    memoryBlock: renderMemory(input.memory, matches) || undefined,
+    memoryBlock: renderMemory(input.memory, matches, 2400, input.query) || undefined,
     ethics: input.ethics,
     intent,
     phase: intent.kind === "remember" ? "done" : "gather",
