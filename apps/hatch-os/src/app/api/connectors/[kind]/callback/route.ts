@@ -60,7 +60,8 @@ async function exchange(kind: string, code: string, redirect: string) {
       headers: { Authorization: `Bearer ${token.access_token || ""}` },
     });
     const me = (await profile.json().catch(() => null)) as { email?: string } | null;
-    const email = me?.email || "Google";
+    if (!profile.ok || !me?.email) throw new Error("Google did not confirm the account identity. Please retry connecting.");
+    const email = me.email;
     return {
       label: email,
       secret: {
@@ -85,7 +86,8 @@ async function exchange(kind: string, code: string, redirect: string) {
       headers: { Authorization: `Bearer ${token.access_token || ""}` },
     });
     const me = (await profile.json().catch(() => null)) as { mail?: string; userPrincipalName?: string } | null;
-    const email = me?.mail || me?.userPrincipalName || "Microsoft 365";
+    const email = me?.mail || me?.userPrincipalName;
+    if (!profile.ok || !email) throw new Error("Microsoft did not confirm the account identity. Please retry connecting.");
     return {
       label: email,
       secret: {
@@ -93,6 +95,7 @@ async function exchange(kind: string, code: string, redirect: string) {
         refreshToken: token.refresh_token,
         expiresAt: Date.now() + Number(token.expires_in || 3600) * 1000,
         email,
+        scope: token.scope || "",
       },
     };
   }

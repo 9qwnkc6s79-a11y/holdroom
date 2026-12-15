@@ -6,6 +6,7 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
+import { googleMailRef, googleDriveRef, parseGoogleRef, selectGoogleAccount } from "../google-account-ref.ts";
 import { combineSearchResults } from "./search-results.ts";
 import { lookupRecentMetadata } from "./recent-metadata.ts";
 import { extractPdfTextLite, pickRicherBody } from "../connector-read.ts";
@@ -285,13 +286,13 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
   }
 
   const perAccount = await Promise.all(
-    usable.map(async (account, index) => {
+    usable.map(async (account) => {
       const listRes = await getJsonResult<{ threads?: { id: string; snippet?: string }[] }>(
-        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${/\b(?:invoice|owe|tacos)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8}&q=${encodeURIComponent(query)}`,
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${/\b(?:invoice|owe|receipt|payment|billing)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8}&q=${encodeURIComponent(query)}`,
         account.accessToken,
       );
       if (!listRes.ok) return { ok: false as const, err: listRes, hits: [] as Hit[] };
-      const threads = (listRes.data.threads || []).slice(0, /\b(?:invoice|owe|tacos)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8);
+      const threads = (listRes.data.threads || []).slice(0, /\b(?:invoice|owe|receipt|payment|billing)\b/i.test(query) || /\b(?:from|to):/i.test(query) ? 20 : 8);
       const metas = await Promise.all(
         threads.map((thread) =>
           getJsonResult<{ id: string; messages?: { snippet?: string; internalDate?: string; payload?: GmailPart }[] }>(
@@ -322,7 +323,7 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
         })).join("\n");
         hits.push({
           title: gmailHeader(first.payload, "Subject") || "(no subject)",
-          ref: `g${index}:${threadId}`,
+          ref: googleMailRef(account,threadId),
           date: last.internalDate ? new Date(Number(last.internalDate)).toISOString().slice(0, 10) : undefined,
           from: gmailHeader(last.payload, "From"),
           replyTo: replyTo || undefined,
@@ -361,16 +362,16 @@ async function gmailRead(
   scope: string,
   ref: string,
 ): Promise<{ ok: boolean; title?: string; text: string; date?: string; url?: string; meta?: EvidenceMeta; error?: string; timedOut?: boolean; needsReconnect?: boolean }> {
-  const match = ref.match(/^g(\d+):(.+)$/);
-  if (!match) return { ok: false, text: "" };
+  const parsed = parseGoogleRef(ref);
+  if (parsed?.kind !== "mail") return { ok: false, text: "", error: "The saved email reference is invalid. Search Gmail again." };
   const { accounts, errors } = await refreshAccessStatus(scope, "google");
-  const account = accounts[Number(match[1])];
+  const account = selectGoogleAccount(accounts, {ref, allAccountsAvailable: errors.length === 0});
   if (!account) {
-    const firstErr = errors[0];
-    return { ok: false, text: "", error: firstErr?.message, timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
+    const firstErr = !accounts.length ? errors[0] : undefined;
+    return { ok: false, text: "", error: firstErr?.message || "The email's original account could not be verified. Search Gmail again.", timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
   }
   const threadRes = await getJsonResult<{ messages?: { internalDate?: string; snippet?: string; payload?: GmailPart }[] }>(
-    `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(match[2])}?format=full`,
+    `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(parsed.itemId)}?format=full`,
     account.accessToken,
   );
   if (!threadRes.ok) {
@@ -425,7 +426,7 @@ async function gmailRead(
   }
   const inReplyTo = gmailHeader(last.payload, "Message-ID") || gmailHeader(last.payload, "Message-Id");
   const references = [gmailHeader(last.payload, "References"), inReplyTo].filter(Boolean).join(" ").trim();
-  const url = gmailThreadUrl(match[2], account.email);
+  const url = gmailThreadUrl(parsed.itemId, account.email);
   return {
     ok: true,
     title: subject,
@@ -434,7 +435,7 @@ async function gmailRead(
     url,
     meta: {
       threadRef: ref,
-      gmailThreadId: match[2],
+      gmailThreadId: parsed.itemId,
       accountEmail: account.email,
       replyToEmail: replyToEmail || undefined,
       subject: subject || undefined,
@@ -475,7 +476,7 @@ async function driveSearch(scope: string, query: string): Promise<SearchResult> 
   const q = driveQuery(query);
   if (!q) return { ok: true, hits: [] };
   const perAccount = await Promise.all(
-    usable.map(async (account, index) => {
+    usable.map(async (account) => {
       const dataRes = await getJsonResult<{ files?: { id: string; name: string; mimeType?: string; modifiedTime?: string; webViewLink?: string }[] }>(
         `https://www.googleapis.com/drive/v3/files?pageSize=8&orderBy=modifiedTime desc&q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,webViewLink)`,
         account.accessToken,
@@ -486,7 +487,7 @@ async function driveSearch(scope: string, query: string): Promise<SearchResult> 
         if (isDriveCodeNoise(file.name, query)) continue;
         hits.push({
           title: file.name,
-          ref: `d${index}:${file.id}:${file.mimeType || ""}`,
+          ref: googleDriveRef(account, file.id, file.mimeType),
           date: file.modifiedTime?.slice(0, 10),
           url: file.webViewLink || `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/view`,
         });
@@ -507,15 +508,16 @@ async function driveRead(
   scope: string,
   ref: string,
 ): Promise<{ ok: boolean; title?: string; text: string; date?: string; url?: string; error?: string; timedOut?: boolean; needsReconnect?: boolean }> {
-  const match = ref.match(/^d(\d*):([^:]+):(.*)$/);
+  const parsed = parseGoogleRef(ref);
+  if (parsed?.kind !== "drive") return {ok:false,text:"",error:"The saved file reference is invalid. Search Drive again."};
   const { accounts, errors } = await refreshAccessStatus(scope, "google");
-  const idx = match?.[1] ? Number(match[1]) : 0;
-  const account = accounts[idx];
-  if (!match || !account) {
-    const firstErr = errors[0];
-    return { ok: false, text: "", error: firstErr?.message, timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
+  const account = selectGoogleAccount(accounts, {ref, allAccountsAvailable:errors.length === 0});
+  if (!account) {
+    const firstErr = !accounts.length ? errors[0] : undefined;
+    return { ok: false, text: "", error: firstErr?.message || "The file's original account could not be verified. Search Drive again.", timedOut: firstErr?.reason === "timeout", needsReconnect: firstErr?.needsReconnect };
   }
-  const [, , id, mime] = match;
+  const id = parsed.itemId;
+  const mime = parsed.mime || "";
   const viewUrl = `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
   const base = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`;
   let url = "";

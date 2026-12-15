@@ -53,6 +53,7 @@ const FILLER = [
   /\bwhere (?:are we|do we stand|does it stand|is it) (?:at )?(?:on|with)?\b/g,
   /\bwhat(?:s| is) going on with\b/g,
   /\bcan you\b|\bcould you\b|\bplease\b|\bpls\b|\bplz\b|\blmk\b|\bthx\b|\bthanks\b/g,
+  /^\s*(?:search|lookup|locate|dig up|look up)\b\s*/g,
 ];
 
 const STOP = new Set(
@@ -395,6 +396,8 @@ export function analyzeIntent(
   if (terms.length) queries.push(terms.slice(0, 6).join(" "));
   // Topic only, without the place/person words: "monument sign".
   if (topic.length && topic.length < terms.length) queries.push(topic.slice(0, 4).join(" "));
+  // Relax an overlong exact lookup to its strongest adjacent phrase before trying a broad OR.
+  if (kind === "find" && /\b(?:gmail|google drive|onedrive|outlook)\b/i.test(searchRaw) && uniqPhrases[0] && terms.length > 2) queries.push(quote(uniqPhrases[0]));
   const broad = [...new Set([...strong.slice(0, 3), ...strong.flatMap((t) => SYNONYMS[t] || []).slice(0, 2), ...extras.slice(0, 2), ...topic.filter((t) => WEAK.has(t)).flatMap((t) => SYNONYMS[t] || []).slice(0, 1)])];
   if (broad.length > 1) queries.push(broad.join(" OR "));
   else if (broad.length === 1) queries.push(broad[0]);
