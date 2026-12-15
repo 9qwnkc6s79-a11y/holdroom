@@ -64,6 +64,7 @@ interface HatchValue {
   sphere: SphereState;
   refresh: () => Promise<void>;
   send: (input: SendInput) => Promise<{ text: string; failed: boolean }>;
+  stopReply: (agentId:string) => void;
   decide: (input: { threadId: string; messageId: string; decision: "approved" | "cancelled"; edits?: RoutineEdits }) => Promise<string | null>;
   actOnEmailDraft: (input: { threadId?: string; messageId: string; action: "send" | "save_draft" | "discard"; to: string; subject: string; body: string; draft?: Partial<EmailDraftCardType> }) => Promise<{ error: string; needsReconnect?: boolean } | null>;
   prepareAttachment: (file: LocalUpload & { id?: string }, departmentId: string, onUpdate?: (patch: Partial<DraftFile>) => void) => Promise<DraftFile>;
@@ -113,6 +114,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
   const prefsRef = useRef(prefs);
   const sessionRef = useRef(session);
   const queues = useRef<Record<string, QueueItem[]>>({});
+  const stopRequests=useRef(new Set<string>());
   const pumping = useRef<Set<string>>(new Set());
   const generation = useRef(0);
   const seenApprovals = useRef<Set<string>>(new Set());
@@ -299,6 +301,12 @@ export function HatchProvider({ children }: { children: ReactNode }) {
     return draft;
   }, []);
 
+  const stopReply=useCallback((agentId:string)=>{
+    if(turnsRef.current[agentId]?.phase!=="thinking")return;
+    stopRequests.current.add(agentId);
+    writeTurn(agentId,current=>current?{...current,status:"Stopping the firm model…"}:current);
+  },[writeTurn]);
+
   const runItem = useCallback(
     async (item: QueueItem, gen: number) => {
       const agent = agentOrBuiltin(agentsRef.current, item.agentId) || presentAgents(BUILTIN_AGENTS, prefsRef.current).find((entry) => entry.id === item.agentId);
@@ -308,6 +316,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
         item.resolve({ text: "", failed: true });
         return;
       }
+      stopRequests.current.delete(item.agentId);
       writeTurn(item.agentId, (current) => ({
         agentId: item.agentId,
         threadId: item.threadId || current?.threadId,
@@ -373,9 +382,9 @@ export function HatchProvider({ children }: { children: ReactNode }) {
           patchAssistant({ done: false }, "thinking", note);
           if (payload.threadId) writeTurn(item.agentId, (current) => (current ? { ...current, threadId: payload.threadId } : current));
           payload = await pollTurn(payload.state, (note, tools) => {
-            const line = activityLine(note, tools);
+            const line = stopRequests.current.has(item.agentId)?"Stopping the firm model…":activityLine(note, tools);
             patchAssistant({ done: false }, "thinking", line);
-          }, shouldContinue);
+          }, shouldContinue,()=>stopRequests.current.has(item.agentId));
         }
         if (!shouldContinue()) {
           item.resolve({ text: "", failed: true });
@@ -416,6 +425,8 @@ export function HatchProvider({ children }: { children: ReactNode }) {
         const text = messageOf(error);
         patchAssistant({ text, done: true, failed: true, retryQuery: display }, "idle", "");
         item.resolve({ text: "", failed: true });
+      } finally {
+        stopRequests.current.delete(item.agentId);
       }
     },
     [refresh, writeTurn],
@@ -703,6 +714,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
       sphere,
       refresh,
       send,
+      stopReply,
       decide,
       actOnEmailDraft,
       prepareAttachment,
@@ -716,7 +728,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
       messagesFor,
       phaseFor,
     }),
-    [actOnEmailDraft, agents, agentsHydrated, decide, files, hideAgent, hostError, messagesFor, phaseFor, prefs.hidden, prepareAttachment, refresh, refreshing, renameAgent, resolveAgent, send, setAgentPinned, sphere, archiveThread, startThread, status, threads, turns, unhideAgent],
+    [actOnEmailDraft, agents, agentsHydrated, decide, files, hideAgent, hostError, messagesFor, phaseFor, prefs.hidden, prepareAttachment, refresh, refreshing, renameAgent, resolveAgent, send, setAgentPinned, sphere, archiveThread, startThread, status, stopReply, threads, turns, unhideAgent],
   );
 
   return <HatchContext.Provider value={value}>{children}</HatchContext.Provider>;

@@ -270,6 +270,9 @@ export async function postChat(body: ChatRequest, onDelta: (text: string) => voi
   return readChatResponse(res, onDelta);
 }
 
+export function postCancel(state:LiveState):Promise<LivePayload>{
+  return apiJson<LivePayload>("/api/chat/cancel",{method:"POST",body:JSON.stringify({state})});
+}
 export function postStep(state: LiveState): Promise<LivePayload> {
   return apiJson<LivePayload>("/api/chat/step", {
     method: "POST",
@@ -352,12 +355,14 @@ export async function pollTurn(
   initial: LiveState,
   onWait: (note: string, tools?: ToolEvent[]) => void,
   shouldContinue: () => boolean,
+  shouldStop: () => boolean = () => false,
 ): Promise<LivePayload> {
   let state = initial;
   let delay = 2000;
   const started = Date.now();
+  let stopAttempts=0;
   while (shouldContinue()) {
-    if (Date.now() - started > 8 * 60 * 1000) {
+    if (!shouldStop() && Date.now() - started > 8 * 60 * 1000) {
       return {
         phase: "done",
         error: true,
@@ -367,17 +372,20 @@ export async function pollTurn(
       };
     }
     try {
-      const payload = await postStep(state);
+      const stopping=shouldStop();
+      if(stopping)onWait("Stopping the firm model…");
+      const payload = await (stopping?postCancel(state):postStep(state));
       if (payload.phase === "wait" && payload.state) {
         state = payload.state;
         onWait(payload.note || "", payload.tools);
-        await sleep(2500, shouldContinue);
+        if(!shouldStop())await sleep(2500,()=>shouldContinue()&&!shouldStop());
         delay = 2000;
         continue;
       }
       return payload;
     } catch (error) {
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) throw error;
+      if(shouldStop()&&++stopAttempts>=3)return {phase:"done",error:true,text:"Stopped waiting. Model-server cancellation could not be confirmed."};
       await sleep(delay, shouldContinue);
       delay = Math.min(delay * 2, 15000);
     }

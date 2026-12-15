@@ -24,7 +24,7 @@ export default function ChatScreen() {
   const params = useLocalSearchParams<{ agentId: string; thread?: string; preview?: string; attach?: string; dictate?: string; said?: string }>();
   const agentId = oneParam(params.agentId) || "";
   const threadId = oneParam(params.thread);
-  const { agents, threads, turns, messagesFor, phaseFor, send, decide, actOnEmailDraft, prepareAttachment, startThread, archiveThread, renameAgent, resolveAgent } = useHatch();
+  const { agents, threads, turns, messagesFor, phaseFor, send, stopReply, decide, actOnEmailDraft, prepareAttachment, startThread, archiveThread, renameAgent, resolveAgent } = useHatch();
   const agent = resolveAgent(agentId) || resolveAgent("general");
   const messages = messagesFor(agent?.id || agentId, threadId);
   const phase = phaseFor(agent?.id || agentId);
@@ -269,8 +269,9 @@ export default function ChatScreen() {
           </View>
         ) : null}
                 {activity ? (
-          <View style={{ paddingHorizontal: 18, paddingTop: 6, paddingBottom: 2 }}>
-            <StatusLine color={activity.color} text={activity.text} />
+          <View style={{ paddingHorizontal: 18, paddingTop: 6, paddingBottom: 2, flexDirection:"row",alignItems:"center",gap:8 }}>
+            <View style={{flex:1}}><StatusLine color={activity.color} text={activity.text} /></View>
+            {phase==="thinking"&&agent?<PressableScale accessibilityRole="button" accessibilityLabel="Stop reply" disabled={activity.text.startsWith("Stopping")} onPress={()=>stopReply(agent.id)} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:12,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.line}}><T style={{color:colors.fg,fontSize:13,fontWeight:"600"}}>{activity.text.startsWith("Stopping")?"Stopping…":"Stop"}</T></PressableScale>:null}
           </View>
         ) : null}
         <ChatComposer

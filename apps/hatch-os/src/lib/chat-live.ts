@@ -13,7 +13,7 @@ import { chooseChatLane, forStorage, modelTextForTurn, withImageParts, withoutIm
 import { agentLlmConfig, llmConfig, type ChatMessage as LlmMessage, type LlmEndpoint } from "./llm.ts";
 import { buildAgentMessages, buildAskMessages } from "./prompt.ts";
 import { missingImageMessage, prepareTurnImages } from "./vision-turn.ts";
-import { readRunpodHealth, readRunpodJob, runpodEndpointId, submitRunpodChat } from "./runpod-jobs.ts";
+import { cancelRunpodChat, readRunpodHealth, readRunpodJob, runpodEndpointId, submitRunpodChat } from "./runpod-jobs.ts";
 import {
   appendThreadMessages,
   createThread,
@@ -195,6 +195,13 @@ function pack(result: LiveTurnResult): LiveTurnResult {
   return result;
 }
 
+export async function cancelLegacyJob(state: LiveTurnState): Promise<boolean> {
+  if(!verifyLegacyTurn(state))return false;
+  if(!state.job)return true;
+  const endpoint=endpointFor(state.job.lane,state.job.endpointId);
+  return endpoint ? (await cancelRunpodChat(endpoint,state.job.id)).confirmed : false;
+}
+
 export async function advanceLiveTurn(state: LiveTurnState): Promise<LiveTurnResult> {
   if (!verifyLegacyTurn(state)) return {phase:"done",threadId:state?.threadId||"",text:"This reply expired. Please send your message again.",error:true};
   return advanceLiveTurnInternal(state);
@@ -288,6 +295,10 @@ async function submit(state: LiveTurnState): Promise<LiveTurnResult> {
   if (!endpointId || !endpoint.apiKey) {
     return finishError(state, "The firm model is offline. The RunPod key is not set on this system.");
   }
+  const beforeSubmit=await getThreadScoped(state.testerCode||"staff",state.threadId);
+  if(!beforeSubmit)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+  const terminal=beforeSubmit.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  if(terminal)return {phase:"done",threadId:state.threadId,messageId:terminal.id,text:terminal.text,sources:terminal.sources,tools:terminal.tools,approval:terminal.approval};
   const outbound = withImageParts(state.llmMessages, state.pendingImages || []);
   const seeing = outbound.some((message) => typeof message.content !== "string");
   const [jobId, health] = await Promise.all([
@@ -301,6 +312,12 @@ async function submit(state: LiveTurnState): Promise<LiveTurnResult> {
     readRunpodHealth(endpoint),
   ]);
   state.job = { id: jobId, endpointId, lane, submittedAt: Date.now() };
+  const afterSubmit=await getThreadScoped(state.testerCode||"staff",state.threadId);
+  const stopped=afterSubmit?.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  if(stopped){
+    await cancelRunpodChat(endpoint,jobId);
+    return {phase:"done",threadId:state.threadId,messageId:state.messageId,text:stopped?.text||"This conversation is no longer available.",sources:stopped?.sources,tools:stopped?.tools,approval:stopped?.approval};
+  }
   const cold = health !== null && health.readyWorkers === 0;
   return {
     phase: "wait",
@@ -334,7 +351,16 @@ function toolContext(state: LiveTurnState) {
   };
 }
 
+async function priorLegacyFinal(state:LiveTurnState):Promise<LiveTurnResult|undefined>{
+  const latest=await getThreadScoped(state.testerCode||"staff",state.threadId);
+  if(!latest)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+  const prior=latest.messages.find(m=>m.id===state.messageId&&m.role==="assistant"&&m.done);
+  return prior?{phase:"done",threadId:state.threadId,messageId:prior.id,text:prior.text,sources:prior.sources,tools:prior.tools,approval:prior.approval}:undefined;
+}
+
 async function finishApproval(state: LiveTurnState, call: ToolCall): Promise<LiveTurnResult> {
+  const prior=await priorLegacyFinal(state);
+  if(prior)return prior;
   const approval = approvalCardForCall(call, { agentId: state.agentId });
   const text = state.visible.trim() || approval.summary;
   const message = {
@@ -359,6 +385,8 @@ async function finishApproval(state: LiveTurnState, call: ToolCall): Promise<Liv
 }
 
 async function finishText(state: LiveTurnState): Promise<LiveTurnResult> {
+  const prior=await priorLegacyFinal(state);
+  if(prior)return prior;
   if (state.imageFileIds?.length) scheduleImageCaption(state.imageFileIds);
   const text = state.visible.trim() || "The model returned an empty reply.";
   const message = {
@@ -381,6 +409,8 @@ async function finishText(state: LiveTurnState): Promise<LiveTurnResult> {
 }
 
 async function finishError(state: LiveTurnState, detail: string): Promise<LiveTurnResult> {
+  const prior=await priorLegacyFinal(state);
+  if(prior)return prior;
   const text = `The model is offline. ${detail} Nothing was sent to an outside AI lab.`;
   const message = {
     ...newChatMessage("assistant", text),

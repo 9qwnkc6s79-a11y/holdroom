@@ -10,6 +10,7 @@ export interface PendingJob {
   startedAt: number;
   voice?: boolean;
   state: unknown;
+  cancelRequested?: boolean;
 }
 
 export function readPending(): PendingJob[] {
