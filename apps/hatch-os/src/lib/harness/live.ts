@@ -14,7 +14,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { approvalCardForCall } from "../approvals.ts";
 import { newChatMessage } from "../chat.ts";
 import { NORTH_DESK, migrateWorkspaceId } from "../departments.ts";
-import { compileEthics, loadEthics, loadEthicsChange } from "../ethics.ts";
+import { compileEthics, loadEthics, loadEthicsChange, resolveToolLane } from "../ethics.ts";
 import { listConnectors } from "../connectors.ts";
 import { loadDoc } from "../routines/store.ts";
 import { comingDaysLine, formatNowForPrompt, todayIsoInZone, buildSettingsBlock, isSettingsUpdateStatement, settingsRecapReply, DEFAULT_USER_TZ, type SettingsInput } from "./user-context.ts";
@@ -120,9 +120,8 @@ export function harnessHandles(input: { attachments?: ChatAttachment[] }): boole
 export function harnessConfigFromEnv(ethicsModel?: string, profile?: string): Partial<HarnessConfig> {
   const p = previewProfile(profile) || {};
   const env = (key: string) => p[key] ?? process.env[key];
-  const lane = (env("HATCH_AGENT_TOOL_LANE") || "").toLowerCase();
   const synth = (env("HATCH_AGENT_SYNTH_LANE") || "same").toLowerCase();
-  const toolLane: Lane = lane === "agent" || lane === "hermes" || (!lane && ethicsModel === "hermes") ? "agent" : "ask";
+  const toolLane: Lane = resolveToolLane(ethicsModel, env("HATCH_AGENT_TOOL_LANE"));
   const askWindow = Number(env("HATCH_ASK_CONTEXT_TOKENS") || 32768);
   const agentWindow = Number(env("HATCH_AGENT_CONTEXT_TOKENS") || 16384);
   return {
@@ -201,7 +200,9 @@ function extractTurnAnchor(state: HarnessState, answer = ""): TurnAnchor | undef
       const name = (m[1] || "").replace(/["']/g, "").trim();
       const addr = (m[2] || "").trim().toLowerCase();
       if (addr && (!item.meta?.accountEmail || addr !== item.meta.accountEmail.toLowerCase())) emails.push(addr);
-      if (name && !/daniel keene/i.test(name)) people.push(name);
+      const selfName = (state.userName || "").trim().toLowerCase();
+      const isSelf = (addr && addr === item.meta?.accountEmail?.toLowerCase()) || (selfName && name.toLowerCase() === selfName);
+      if (name && !isSelf) people.push(name);
     }
   }
   return {
@@ -423,8 +424,8 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
       connected: ["google"],
       memory: memory?.user?.name ? memory : {
         version: 1,
-        firmName: "Boundaries Coffee",
-        user: { name: "Daniel Keene", email: "daniel@boundariescoffee.com" },
+        firmName: "Sample firm",
+        user: { name: input.actor || "Sample user" },
         people: [],
         projects: [],
         places: [],

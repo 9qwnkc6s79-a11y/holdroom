@@ -14,13 +14,14 @@ function blobEnabled() {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 }
 
-async function readText(pathname: string): Promise<string | null> {
+async function readText(pathname: string, options: { signal?: AbortSignal; strict?: boolean } = {}): Promise<string | null> {
   if (blobEnabled()) {
     try {
-      const blob = await get(`${ROOT}/${pathname}`, { access: "private", useCache: false });
+      const blob = await get(`${ROOT}/${pathname}`, { access: "private", useCache: false, abortSignal: options.signal });
       if (!blob) return null;
       return await new Response(blob.stream).text();
-    } catch {
+    } catch (error) {
+      if (options.strict) throw error;
       return null;
     }
   }
@@ -96,21 +97,27 @@ export async function saveRecord(folder: string, name: string, data: unknown) {
   await writeText(`${folder}/${name}.json`, JSON.stringify(data));
 }
 
-export async function readRecords<T>(folder: string): Promise<T[]> {
+/** Bounded parallelism avoids a long serial Blob download chain without adding extra reads. */
+export async function readInBatches<T, R>(items: T[], parallelism: number, read: (item: T) => Promise<R>): Promise<R[]> {
+  const limit = Math.max(1, Math.min(8, Math.floor(parallelism) || 1));
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += limit) out.push(...await Promise.all(items.slice(i, i + limit).map(read)));
+  return out;
+}
+
+export async function readRecords<T>(folder: string, options: { parallelism?: number; strict?: boolean; signal?: AbortSignal } = {}): Promise<T[]> {
   if (blobEnabled()) {
     const found: T[] = [];
     let cursor: string | undefined;
     do {
-      const page = await list({ prefix: `${ROOT}/${folder}/`, cursor, limit: 100 });
-      for (const blob of page.blobs) {
-        const raw = await readText(blob.pathname.replace(`${ROOT}/`, ""));
-        if (!raw) continue;
-        try {
-          found.push(JSON.parse(raw) as T);
-        } catch {
-          /* skip a bad record */
-        }
-      }
+      const page = await list({ prefix: `${ROOT}/${folder}/`, cursor, limit: 100, abortSignal: options.signal });
+      const records = await readInBatches(page.blobs, options.parallelism || 1, async (blob) => {
+        const raw = await readText(blob.pathname.replace(`${ROOT}/`, ""), options);
+        if (!raw) return null;
+        try { return JSON.parse(raw) as T; }
+        catch (error) { if (options.strict) throw error; return null; }
+      });
+      for (const record of records) if (record !== null) found.push(record);
       cursor = page.hasMore ? page.cursor : undefined;
     } while (cursor);
     return found;
