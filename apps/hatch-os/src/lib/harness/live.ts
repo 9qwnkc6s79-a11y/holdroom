@@ -474,6 +474,12 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
   if (!verifyHarnessState(state)) {
     return { phase: "done", threadId: state?.threadId || "", text: "This reply expired. Please send your message again.", error: true };
   }
+  const cachedThread = await ensureThreadScoped(state.testerCode,state.threadId);
+  if (!cachedThread) return { phase: "done", threadId: state.threadId, text: "This conversation is no longer available. Send your message again.", error: true };
+  const savedAnswer = (thread: typeof cachedThread) => thread.messages.find(message => message.id === state.messageId && message.role === "assistant" && message.done);
+  const savedResult = (message: NonNullable<ReturnType<typeof savedAnswer>>) => pack(state,{phase:"done",text:message.text,tools:message.tools,sources:message.sources,approval:message.approval,emailDraft:message.emailDraft});
+  const cachedAnswer=savedAnswer(cachedThread);
+  if(cachedAnswer)return savedResult(cachedAnswer);
   if (state.job) {
     const endpoint = endpointFor(state.job.lane, state.profile);
     if (runpodEndpointId(endpoint.rawBase) !== state.job.endpointId) return await finish(state, "That model endpoint is not configured.", undefined, true);
@@ -482,6 +488,12 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
       const note = await waitNoteForJob(endpoint, job.status, currentStatus(state.harness));
       return pack(state, { phase: "wait", state, note });
     }
+    // Another device may already have finalized this signed continuation.
+    // Check fresh storage before asking the model or applying a tool again.
+    const fresh = await getThreadScoped(state.testerCode,state.threadId);
+    if (!fresh) return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+    const completed=savedAnswer(fresh);
+    if(completed)return savedResult(completed);
     const purpose = state.job.purpose;
     // Safe operational metrics only: queue delay and actual GPU time are different.
     console.info("Hatch model job timing", { lane: state.job.lane, purpose, status: job.status, queueMs: job.queueMs, executionMs: job.executionMs });
@@ -507,6 +519,11 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
     }
     if (job.failed) return await finish(state, `The model is offline. ${job.error || "The firm model failed."} Nothing was sent to an outside AI lab.`, undefined, true);
     applyModelOutput(state.harness, { text: job.text, toolCalls: job.toolCalls }, purpose);
+  } else {
+    const fresh=await getThreadScoped(state.testerCode,state.threadId);
+    if(!fresh)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+    const completed=savedAnswer(fresh);
+    if(completed)return savedResult(completed);
   }
   return drive(state, startedAt);
 }

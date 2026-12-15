@@ -6,6 +6,8 @@
  * Read-only. Uses the firm's existing OAuth connections (connectors.ts). Nothing
  * here sends, writes, or calls any AI API.
  */
+import { calendarWindow, localCalendarTimestamp } from "./calendar-window.ts";
+import { resolveTimeZone } from "./user-context.ts";
 import { googleMailRef, googleDriveRef, parseGoogleRef, selectGoogleAccount } from "../google-account-ref.ts";
 import { combineSearchResults } from "./search-results.ts";
 import { lookupRecentMetadata } from "./recent-metadata.ts";
@@ -587,6 +589,7 @@ export function formatCalendarHit(item: CalendarEventItem): Hit {
     title: summary,
     ref: item.id,
     date: start,
+    endDate: item.end?.dateTime || item.end?.date,
     url: item.htmlLink && !/eventedit/i.test(item.htmlLink) ? item.htmlLink : undefined,
     body: `${when}${tag} — ${summary}${location ? ` @ ${location}` : ""}${who ? ` (with ${who})` : ""}${link}`,
   };
@@ -602,8 +605,8 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
     }
     return { ok: false, hits: [], error: "No usable Google account is connected.", needsReconnect: true };
   }
-  const timeMin = range ? new Date(`${range.from}T00:00:00-06:00`).toISOString() : new Date().toISOString();
-  const timeMax = range ? new Date(`${range.to}T23:59:59-06:00`).toISOString() : new Date(Date.now() + 14 * 86400000).toISOString();
+  const timeZone = resolveTimeZone(process.env.HATCH_TIME_ZONE);
+  const {start: timeMin,end: timeMax} = calendarWindow(range,timeZone);
   // "free friday afternoon" names a window, not an event: list the whole window instead of
   // filtering events by those words (which hid a 1 PM interview and led to "you look free").
   const cleanQuery = isAvailabilityOnly(query.replace(/["()]/g, " ").replace(/\bOR\b/g, " "))
@@ -615,7 +618,7 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
 
   const perAccount = await Promise.all(
     usable.map(async (account) => {
-      const baseUrl = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`;
+      const baseUrl = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}&timeZone=${encodeURIComponent(timeZone)}`; 
       const primary = await getJsonResult<{ items?: CalendarEventItem[]; nextPageToken?: string }>(
         `${baseUrl}${cleanQuery ? `&q=${encodeURIComponent(cleanQuery)}` : ""}`,
         account.accessToken,
@@ -634,7 +637,12 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
           items = matched;
         }
       }
-      return { ok: true as const, hits: items.map(formatCalendarHit), truncated: Boolean(primary.data.nextPageToken) };
+      const hits = items.map(item=>formatCalendarHit({
+        ...item,
+        start: item.start?.dateTime ? {...item.start,dateTime:localCalendarTimestamp(item.start.dateTime,timeZone)} : item.start,
+        end: item.end?.dateTime ? {...item.end,dateTime:localCalendarTimestamp(item.end.dateTime,timeZone)} : item.end,
+      }));
+      return { ok: true as const, hits, truncated: Boolean(primary.data.nextPageToken) };
     }),
   );
 
@@ -739,26 +747,13 @@ export async function graphDriveRead(token: string, id: string) {
 }
 
 export async function graphCalendarSearch(token: string, query: string, range?: { from: string; to: string }): Promise<SearchResult> {
-  const tz = process.env.HATCH_TIME_ZONE || "America/Chicago";
-  const boundary = (day: string, time: string) => {
-    const offset = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" })
-      .formatToParts(new Date(`${day}T${time}Z`)).find((part) => part.type === "timeZoneName")?.value.replace("GMT", "") || "+00:00";
-    return `${day}T${time}${offset}`;
-  };
-  const startDateTime = range ? boundary(range.from, "00:00:00") : new Date().toISOString();
-  const endDateTime = range ? boundary(range.to, "23:59:59") : new Date(Date.now() + 14 * 86400000).toISOString();
+  const tz = resolveTimeZone(process.env.HATCH_TIME_ZONE);
+  const {start:startDateTime,end:endDateTime}=calendarWindow(range,tz);
   const params = new URLSearchParams({ startDateTime, endDateTime, $top: "250", $select: "id,subject,webLink,start,end,isAllDay,isCancelled,showAs" });
   const result = await getJsonResult<{ value?: GraphEvent[]; "@odata.nextLink"?: string }>(`${GRAPH_ROOT}/calendar/calendarView?${params}`, token);
   if (!result.ok) return { ok: false, hits: [], error: result.error, timedOut: result.timedOut, needsReconnect: result.authError };
   const words = isAvailabilityOnly(query) ? [] : query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
-  const localTime = (value?: string) => {
-    if (!value) return undefined;
-    const date = new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(value) ? value : value + "Z");
-    if (Number.isNaN(+date)) return undefined;
-    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
-    const get = (key: string) => parts.find((part) => part.type === key)?.value || "";
-    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
-  };
+  const localTime = (value?: string) => localCalendarTimestamp(value,tz,true);
   const hits = (result.data.value || [])
     .filter((event) => !words.length || words.some((word) => (event.subject || "").toLowerCase().includes(word)))
     .map((event) => formatCalendarHit({
