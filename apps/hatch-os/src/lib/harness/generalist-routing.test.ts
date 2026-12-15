@@ -59,3 +59,13 @@ test("briefs derive the meeting person and location from evidence, not a fixed c
     assert.match(state.answer || "", /Avery Lane at Meadow Park/);
   }
 });
+
+test("fictional conversational revisions stay with the scenario instead of searching firm records", () => {
+  const first = "Imagine a fictional team lead who is good with clients but misses deadlines. Help me handle a one-on-one and give me an opening line.";
+  const edit = "Make that opening line less corporate and more candid. I want to keep a good relationship with them, but be clear that deadlines cannot keep slipping.";
+  const history = [{ role: "user", text: first }, { role: "assistant", text: "Try opening with the impact of recent delays." }];
+  assert.equal(analyzeIntent(edit, { connected, history }).needsTools, false);
+  assert.equal(analyzeIntent("Make that line shorter.", { connected, history: [...history, { role: "user", text: edit }] }).needsTools, false);
+  assert.equal(analyzeIntent("And search my Gmail for the actual missed deadline.", { connected, history }).needsTools, true);
+  assert.equal(analyzeIntent("Do not search my email; just explain how to approach a missed deadline.", { connected }).needsTools, false);
+});
