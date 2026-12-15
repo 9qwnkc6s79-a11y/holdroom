@@ -3,6 +3,18 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
+/** Native and text representations may repeat the same call; different arguments are different work. */
+export function sameToolCall(a: ToolCall, b: ToolCall): boolean {
+  function canonical(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
+    }
+    return value;
+  }
+  return a.name === b.name && JSON.stringify(canonical(a.arguments)) === JSON.stringify(canonical(b.arguments));
+}
+
 const TOOL_LINE = /(?:^|\n)TOOL\s*(\{[\s\S]*\})\s*$/;
 const HERMES_TOOL_CALL = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
 
@@ -58,7 +70,7 @@ export function parseHermesToolCalls(text: string): ToolCall[] {
 export function parseToolCalls(text: string): ToolCall[] {
   const calls = parseHermesToolCalls(text);
   const trailer = parseToolTrailer(text);
-  if (trailer && !calls.some((c) => c.name === trailer.name)) calls.push(trailer);
+  if (trailer && !calls.some((c) => sameToolCall(c, trailer))) calls.push(trailer);
   return calls;
 }
 

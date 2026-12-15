@@ -1,6 +1,6 @@
 import type { LlmEndpoint } from "./llm.ts";
 import type { OpenAiTool } from "./tools.ts";
-import { parseToolCalls, stripToolMarkup, type ToolCall } from "./tool-parse.ts";
+import { parseToolCalls, sameToolCall, stripToolMarkup, type ToolCall } from "./tool-parse.ts";
 import { stripThinkBlocks } from "./think.ts";
 
 export interface RunpodChatBody {
@@ -213,12 +213,13 @@ export function parseRunpodChatOutput(output: unknown): { text: string; toolCall
           args = {};
         }
       }
-      toolCalls.push({ name, arguments: args });
+      const parsedCall = { name, arguments: args };
+      if (!toolCalls.some((prior) => sameToolCall(prior, parsedCall))) toolCalls.push(parsedCall);
     }
   }
   const clean = stripThinkBlocks(text);
   for (const extra of parseToolCalls(clean)) {
-    if (!toolCalls.some((call) => call.name === extra.name)) toolCalls.push(extra);
+    if (!toolCalls.some((call) => sameToolCall(call, extra))) toolCalls.push(extra);
   }
   return { text: stripToolMarkup(clean), toolCalls };
 }
