@@ -1,9 +1,9 @@
 /**
  * Intent + query expansion. Runs before any model call and costs nothing.
  *
- * Turns "get up to speed on the monument sign for boundaries little elm" into:
+ * Turns "get up to speed on the monument sign for the downtown office" into:
  *   kind=status_brief, sources=[mail, files, library],
- *   queries=['"monument sign" "little elm"', 'monument sign little elm', 'monument OR signage ...'].
+ *   queries=['"monument sign" "downtown office"', 'monument sign downtown office', 'monument OR signage ...'].
  */
 import { matchEntities, normalize, rememberRequest, type EntityMatch, type FirmMemory } from "./memory.ts";
 
@@ -452,7 +452,8 @@ export function analyzeIntent(
   }
 
   const calendarCount = kind === "schedule" && Boolean(dateRange) &&
-    /\b(?:how many|number of|count(?: the)?)\s+(?:calendar\s+)?events?\b/i.test(raw) &&
+    (/\b(?:how many|number of|count(?: the)?)\s+(?:calendar\s+)?events?\b/i.test(raw) ||
+      /\b(?:calendar\s+)?events?\s*[,;]?\s+and\s+(?:just\s+|only\s+)?(?:the\s+)?(?:number|count)\b/i.test(raw)) &&
     !/\b(?:events?\s+(?:with|about|named|containing|titled)|only events?\s+for)\b/i.test(raw);
   if (calendarCount) sources = hasCalendar ? ["calendar"] : [];
   return { kind, needsTools, sources, dateRange, calendarCount, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };

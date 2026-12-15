@@ -37,3 +37,25 @@ test("self-contained math won't use earlier sign-related records during the fina
   applyModelOutput(state, { text: "Compare quotes from several suppliers.", toolCalls: [] }, "answer");
   assert.equal(state.answer, "Compare quotes from several suppliers.");
 });
+
+test("calendar count recognizes natural variants that request only a count", async () => {
+  for (const query of [
+    "Please check my connected Google Calendar for tomorrow. Tell me only whether there are any events and the number. Do not include event names or attendees.",
+    "Check my Google Calendar tomorrow. Tell me if there are events, and only the count.",
+  ]) {
+    const state = initHarness({ query, connected: ["google"], todayIso: "2026-12-15" });
+    const result = await advance(state, {
+      tools: { async search(source, q) {
+        assert.equal(source, "calendar");
+        assert.equal(q, "");
+        return { ok: true, hits: [{ title: "PRIVATE APPT", body: "2026-12-16 09:00 — PRIVATE APPT" }] };
+      }, async read() { throw new Error("unneeded read"); } },
+      runNamed: named,
+    });
+    assert.equal(result.kind, "done");
+    if (result.kind === "done") {
+      assert.match(result.text, /1 event/);
+      assert.doesNotMatch(result.text, /PRIVATE/);
+    }
+  }
+});
