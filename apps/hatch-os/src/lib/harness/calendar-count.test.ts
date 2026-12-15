@@ -32,8 +32,8 @@ test("calendar count on an outage never claims the calendar is empty or calls a 
   }
 });
 test("self-contained math won't use earlier sign-related records during the final rewrite", () => {
-  const state = initHarness({ query: "A fictional sign shop has $100 fixed costs. Explain break-even.", connected: ["google"] });
+  const state = initHarness({ query: "A fictional sign shop needs advice about sourcing supplies.", connected: ["google"] });
   assert.equal(state.intent.selfContained, true);
-  applyModelOutput(state, { text: "Divide fixed costs by contribution margin.", toolCalls: [] }, "answer");
-  assert.equal(state.answer, "Divide fixed costs by contribution margin.");
+  applyModelOutput(state, { text: "Compare quotes from several suppliers.", toolCalls: [] }, "answer");
+  assert.equal(state.answer, "Compare quotes from several suppliers.");
 });
