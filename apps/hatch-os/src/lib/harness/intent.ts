@@ -161,6 +161,20 @@ export function isCapabilityQuestion(raw: string): boolean {
   return leftover.length === 0;
 }
 
+/**
+ * A self-contained example is not an invitation to retrieve firm data. An
+ * explicitly requested search still wins ("find the hypothetical costs in my Drive").
+ */
+function selfContainedScenario(raw: string): boolean {
+  const text = raw.toLowerCase();
+  const requestsRetrieval = /\b(?:find|search|look up|pull up|retrieve|read|check|locate)\b[\s\S]{0,90}\b(?:my|our|the)?\s*(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/.test(text) ||
+    /\b(?:from|in|using|based on)\s+(?:my|our)\s+(?:email|inbox|mail|gmail|outlook|drive|onedrive|calendar|files?|docs?|library)\b/.test(text);
+  if (requestsRetrieval) return false;
+  return /\b(?:fictional|hypothetical|imaginary)\b/.test(text) ||
+    /\b(?:suppose|imagine|assume|let's say)\b[\s\S]{0,180}\d/.test(text) ||
+    /\b(?:only|just)\s+(?:use|stick to|work with)\s+(?:the\s+)?(?:numbers|figures|facts|information|data|details|text)\b/.test(text);
+}
+
 export function analyzeIntent(
   query: string,
   opts: { memory?: FirmMemory | null; connected?: Set<string>; history?: { role: string; text: string }[]; todayIso?: string; depth?: number } = {},
@@ -200,6 +214,14 @@ export function analyzeIntent(
         "The person is asking what you can reach. Answer in one or two sentences from the connected-sources line. Do not search mail or files, and do not describe messages or files you did not open.",
       followUp: false,
       capability: true,
+    };
+  }
+
+  if (selfContainedScenario(raw)) {
+    return {
+      kind: "chat", needsTools: false, sources: [], entities: [], terms: [], phrases: [], queries: [],
+      answerShape: "Use only the supplied scenario or conversation. Explain the reasoning and verify any arithmetic; do not add firm records or assume facts.",
+      followUp: false,
     };
   }
 
@@ -279,7 +301,7 @@ export function analyzeIntent(
     /\b(?:article|news story|headline|post)\b[\s\S]{0,80}\b(?:fake|real|legit|true|hoax)\b/i.test(raw) ||
     /\b(haiku|poem|limerick|joke|song|story|riddle|translate|definition|define|synonym|explain (how|what|why)|what is an? |who was|capital of)\b|\d+(\.\d+)?\s*%\s*of\s*\d|^[\d\s+\-*\/x%().,=?]+$|\b(hi|hello|hey|thanks|thank you)\W*$/i.test(raw);
   if (aboutHatchSettings) kind = "chat";
-  if (kind === "chat" && !general && tokens.length && (hasMail || hasFiles)) kind = "find";
+  if (kind === "chat" && !general && (workSignal || ownershipSignal || followUp) && tokens.length && (hasMail || hasFiles)) kind = "find";
   if (kind === "chat" && !mathExpr && (entities.length || mentionsSource) && tokens.length) kind = entities.some((e) => e.kind === "project") ? "status_brief" : "find";
 
   // Canonical spelling: a typo that fuzzy-matched firm memory searches with the real words.
