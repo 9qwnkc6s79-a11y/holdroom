@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseRunpodChatOutput, runpodApiRoot, runpodEndpointId } from "./runpod-jobs.ts";
+import { parseRunpodChatOutput, runpodApiRoot, runpodEndpointId, runpodJobTiming, runpodWaitNote } from "./runpod-jobs.ts";
 
 describe("runpod jobs", () => {
   it("reads the endpoint id from the OpenAI base URL", () => {
@@ -50,4 +50,19 @@ describe("runpod jobs", () => {
     ]);
     assert.equal(parsed.text, "hatch ask ok");
   });
+});
+
+it("distinguishes actual worker startup, capacity, queue, and inference", () => {
+  const baseline = { idle: 0, initializing: 0, ready: 0, running: 0, throttled: 0, unhealthy: 0, readyWorkers: 0, warm: false, inQueue: 1 };
+  assert.equal(runpodWaitNote("IN_QUEUE", { ...baseline, initializing: 1 }, "Writing"), "Warming up the firm model…");
+  assert.equal(runpodWaitNote("IN_QUEUE", { ...baseline, throttled: 1 }, "Writing"), "Waiting for available model capacity…");
+  assert.equal(runpodWaitNote("IN_QUEUE", { ...baseline, running: 1, readyWorkers: 1, warm: true }, "Writing"), "Waiting in the firm model queue…");
+  assert.equal(runpodWaitNote("IN_QUEUE", null, "Writing"), "Waiting in the firm model queue…");
+  assert.equal(runpodWaitNote("IN_PROGRESS", null, "Writing"), "Writing");
+});
+
+it("retains safe queue and execution timing without copying other job fields", () => {
+  const payload = { delayTime: 180000, executionTime: 1200, output: "PRIVATE" };
+  assert.deepEqual(runpodJobTiming(payload), { queueMs: 180000, executionMs: 1200 });
+  assert.deepEqual(runpodJobTiming({ delayTime: -1, executionTime: "1200" }), { queueMs: undefined, executionMs: undefined });
 });

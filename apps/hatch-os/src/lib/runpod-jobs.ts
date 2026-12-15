@@ -118,6 +118,24 @@ export async function readRunpodHealth(endpoint: LlmEndpoint): Promise<RunpodHea
   }
 }
 
+/** Queue state is not inference: only call it warming when no usable worker is present. */
+export function runpodWaitNote(jobStatus: string, health: RunpodHealth | null, fallback: string): string {
+  if (jobStatus === "IN_PROGRESS") return fallback;
+  if (health && health.readyWorkers === 0 && health.initializing > 0) return "Warming up the firm model…";
+  if (health && health.readyWorkers === 0) {
+    if (health.throttled > 0 || health.unhealthy > 0) return "Waiting for available model capacity…";
+    return "Waiting for a firm model worker…";
+  }
+  if (jobStatus === "IN_QUEUE") return "Waiting in the firm model queue…";
+  return "Checking the firm model status…";
+}
+
+/** RunPod reports queue and execution durations separately (milliseconds). Never log job IDs, prompts, or responses. */
+export function runpodJobTiming(raw: { delayTime?: unknown; executionTime?: unknown }): { queueMs?: number; executionMs?: number } {
+  const ms = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+  return { queueMs: ms(raw.delayTime), executionMs: ms(raw.executionTime) };
+}
+
 export interface RunpodJobView {
   status: string;
   done: boolean;
@@ -125,6 +143,8 @@ export interface RunpodJobView {
   text: string;
   toolCalls: ToolCall[];
   error?: string;
+  queueMs?: number;
+  executionMs?: number;
   /** Error the model server returned inside a completed job (e.g. tools refused). */
   outputError?: string;
 }
@@ -136,7 +156,7 @@ export async function readRunpodJob(endpoint: LlmEndpoint, jobId: string): Promi
     headers: { Authorization: `Bearer ${endpoint.apiKey}` },
     signal: AbortSignal.timeout(20_000),
   });
-  const json = (await res.json().catch(() => null)) as { status?: string; error?: string; output?: unknown } | null;
+  const json = (await res.json().catch(() => null)) as { status?: string; error?: string; output?: unknown; delayTime?: unknown; executionTime?: unknown } | null;
   if (!res.ok || !json) {
     throw new Error(`RunPod status HTTP ${res.status}`);
   }
@@ -148,6 +168,7 @@ export async function readRunpodJob(endpoint: LlmEndpoint, jobId: string): Promi
     status,
     done,
     failed,
+    ...runpodJobTiming(json),
     text: parsed.text,
     toolCalls: parsed.toolCalls,
     outputError: done ? outputErrorOf(json.output) : undefined,
