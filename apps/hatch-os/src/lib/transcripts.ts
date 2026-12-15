@@ -1,3 +1,4 @@
+import { isCurrentBrowserCache } from "./client-session-cache.ts";
 import type { ChatThread } from "./types.ts";
 
 export const TRANSCRIPT_KEY = "hatch-transcripts";
@@ -28,8 +29,8 @@ export function mergeThreads(local: ChatThread[], server: ChatThread[]): ChatThr
   return [...byAgent.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
 }
 
-export function readTranscripts(): ChatThread[] {
-  if (typeof window === "undefined") return [];
+export function readTranscripts(owner: string): ChatThread[] {
+  if (!isCurrentBrowserCache(owner)) return [];
   try {
     const raw = JSON.parse(localStorage.getItem(TRANSCRIPT_KEY) || "[]") as ChatThread[];
     return Array.isArray(raw) ? raw.filter((thread) => thread && thread.agentId && !thread.archived) : [];
@@ -38,8 +39,8 @@ export function readTranscripts(): ChatThread[] {
   }
 }
 
-export function writeTranscripts(threads: ChatThread[]) {
-  if (typeof window === "undefined") return;
+export function writeTranscripts(threads: ChatThread[], owner: string) {
+  if (!isCurrentBrowserCache(owner)) return;
   const trimmed = mergeThreads(threads, []).slice(0, 30).map((thread) => ({
     ...thread,
     messages: (thread.messages || []).slice(-80).map((message) => ({

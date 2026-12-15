@@ -1,3 +1,4 @@
+import { bindBrowserCache, CACHE_OWNER, clearPrivateBrowserCache } from "./client-session-cache";
 import { ENTERPRISE, HQ_OPS, NORTH_DESK, SOUTH_DESK, isEnterprise, migrateWorkspaceId } from "./departments";
 import type { AuthMethod, DepartmentId } from "./types";
 
@@ -63,7 +64,9 @@ export function writeSession(input: {
   homeDepartment?: DepartmentId;
   inviteCode?: string;
   testerLabel?: string;
+  cacheBinding: string;
 }) {
+  bindBrowserCache(localStorage, input.cacheBinding);
   const departments = migrateDepartments(input.departments || input.rooms || DEFAULT_DEPARTMENTS);
   const enterprise = input.enterprise ?? input.role === "Partner";
   localStorage.setItem(KEYS.paired, "1");
@@ -92,6 +95,9 @@ export function clearSession() {
   localStorage.removeItem(KEYS.home);
   localStorage.removeItem(KEYS.invite);
   localStorage.removeItem(KEYS.tester);
+  localStorage.removeItem(CACHE_OWNER);
+  clearPrivateBrowserCache(localStorage);
+  sessionStorage.removeItem("hatch-console-errors");
 }
 
 export function readWorkspace(): DepartmentId {

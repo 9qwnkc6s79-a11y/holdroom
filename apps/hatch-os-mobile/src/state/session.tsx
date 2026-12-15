@@ -4,8 +4,15 @@ import { deleteAccountServer, pair as pairRequest, setAuthToken, setUnauthorized
 import type { Session } from "@/api/types";
 import { normalizeInvite } from "@/lib/derive";
 import { kvDelete, kvGet, kvSet } from "@/lib/kv";
+import { accountCacheKey } from "@/lib/account-cache";
 
 const KEY = "hatch.session";
+
+async function clearCachedAccount(binding?: string) {
+  const keys = ["hatch.agents.cache.v1", "hatch.agent.prefs.v1", "hatch.seen", "hatch.images"];
+  const scoped = keys.slice(0, 2).map(key => accountCacheKey(key, binding));
+  await Promise.all([...keys, ...scoped.filter((key): key is string => Boolean(key))].map(kvDelete));
+}
 
 interface SessionValue {
   ready: boolean;
@@ -28,6 +35,7 @@ function asSession(data: {
   inviteCode?: string;
   testerLabel?: string;
   token?: string;
+  cacheBinding?: string;
 }, invite: string): Session {
   const departments = (data.departments || data.rooms || []).filter((id) => id && id !== "enterprise");
   const role = data.role === "Associate" ? "Associate" : "Partner";
@@ -42,6 +50,7 @@ function asSession(data: {
     inviteCode: data.inviteCode || invite,
     testerLabel: data.testerLabel || "",
     token: data.token,
+    cacheBinding: data.cacheBinding,
   };
 }
 
@@ -83,6 +92,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const data = await pairRequest(code, "This iPhone");
       if (data.error) return data.error;
       const next = asSession(data, code);
+      await clearCachedAccount();
       setAuthToken(next.token || "");
       await kvSet(KEY, JSON.stringify(next));
       setSession(next);
@@ -96,26 +106,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await signOutServer().catch(() => undefined);
     setAuthToken("");
     await kvDelete(KEY);
+    await clearCachedAccount(session?.cacheBinding);
     setSession(null);
-  }, []);
+  }, [session?.cacheBinding]);
 
   const deleteAccount = useCallback(async () => {
     await deleteAccountServer();
     setAuthToken("");
     await kvDelete(KEY);
+    await clearCachedAccount(session?.cacheBinding);
     await kvDelete("hatch.prefs.v1").catch(() => undefined);
     await kvDelete("hatch.seen.v1").catch(() => undefined);
     setSession(null);
-  }, []);
+  }, [session?.cacheBinding]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuthToken("");
       void kvDelete(KEY);
+      void clearCachedAccount(session?.cacheBinding);
       setSession(null);
     });
     return () => setUnauthorizedHandler(null);
-  }, []);
+  }, [session?.cacheBinding]);
 
   const value = useMemo(() => ({ ready, session, signIn, signOut, deleteAccount }), [ready, session, signIn, signOut, deleteAccount]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

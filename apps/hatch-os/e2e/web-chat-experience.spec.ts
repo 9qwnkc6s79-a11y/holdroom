@@ -80,3 +80,27 @@ test("memory settings add and forget a stored fact after reload",async({page})=>
   await expect(page.getByLabel("Add something to remember")).toBeVisible();
   await expect(page.getByText(fact,{exact:true})).toHaveCount(0);
 });
+
+test("switching tester accounts never inherits the previous browser transcript", async ({page}) => {
+  await page.route("**/sw.js", route => route.abort());
+  await page.goto("/signin");
+  await page.getByRole("button",{name:/Staff preview/}).click();
+  await page.waitForURL(/\/chat/);
+  await page.goto("/settings");
+  const got=page.getByRole("button",{name:"Got it"});
+  if(await got.isVisible().catch(()=>false)) await got.click();
+  await page.evaluate(() => {
+    localStorage.setItem("hatch-transcripts", JSON.stringify([{id:"fictional-private",agentId:"general",messages:[{id:"fixture",role:"user",text:"Fictional private account A"}]}]));
+    localStorage.setItem("hatch-pending-jobs", "fictional-pending-state");
+    localStorage.setItem("hatch-ethics-general", "fictional-private-charter");
+  });
+  await page.getByRole("button",{name:"Sign out",exact:true}).click();
+  await page.waitForURL(/\/signin/);
+  const privateKeys=["hatch-transcripts","hatch-pending-jobs","hatch-ethics-general"];
+  expect(await page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),privateKeys)).toEqual([null,null,null]);
+  await page.getByLabel("Your code").fill("HATCH-TEST");
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await page.waitForURL(/\/chat/);
+  await page.goto("/chat?agent=general");
+  await expect(page.getByText("Fictional private account A",{exact:true})).toHaveCount(0);
+});

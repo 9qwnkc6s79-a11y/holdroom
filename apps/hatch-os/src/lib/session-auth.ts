@@ -34,6 +34,11 @@ function signingKey(): Buffer {
   return ephemeralSecret;
 }
 
+/** Opaque browser-cache identifier for this signed session, not a credential. */
+export function browserSessionBinding(session: Pick<HatchVerifiedSession, "scope" | "iat">): string {
+  return createHmac("sha256", signingKey()).update(JSON.stringify(["browser-cache-v1", session.scope, session.iat])).digest("base64url");
+}
+
 export function signSessionToken(
   input: Omit<HatchVerifiedSession, "v" | "iat" | "exp">,
   now = Date.now(),

@@ -1,3 +1,4 @@
+import { isCurrentBrowserCache } from "./client-session-cache.ts";
 /** In-flight RunPod turns. The job id only lives in the browser, so a reload must keep it. */
 
 const KEY = "hatch-pending-jobs";
@@ -13,8 +14,8 @@ export interface PendingJob {
   cancelRequested?: boolean;
 }
 
-export function readPending(): PendingJob[] {
-  if (typeof window === "undefined") return [];
+export function readPending(owner: string): PendingJob[] {
+  if (!isCurrentBrowserCache(owner)) return [];
   try {
     const raw = window.localStorage.getItem(KEY);
     const parsed = raw ? (JSON.parse(raw) as PendingJob[]) : [];
@@ -24,19 +25,19 @@ export function readPending(): PendingJob[] {
   }
 }
 
-export function writePending(jobs: PendingJob[]) {
-  if (typeof window === "undefined") return;
+export function writePending(jobs: PendingJob[], owner: string) {
+  if (!isCurrentBrowserCache(owner)) return;
   if (!jobs.length) window.localStorage.removeItem(KEY);
   else window.localStorage.setItem(KEY, JSON.stringify(jobs));
 }
 
-export function upsertPending(job: PendingJob) {
-  const rest = readPending().filter((item) => item.assistantId !== job.assistantId);
-  writePending([...rest, job]);
+export function upsertPending(job: PendingJob, owner: string) {
+  const rest = readPending(owner).filter((item) => item.assistantId !== job.assistantId);
+  writePending([...rest, job], owner);
 }
 
-export function dropPending(assistantId: string) {
-  writePending(readPending().filter((item) => item.assistantId !== assistantId));
+export function dropPending(assistantId: string, owner: string) {
+  writePending(readPending(owner).filter((item) => item.assistantId !== assistantId), owner);
 }
 
 export function waitClock(startedAt: number) {
