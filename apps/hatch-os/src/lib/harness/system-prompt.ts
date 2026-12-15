@@ -128,11 +128,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       ? `Connected on this host: ${input.connected.join(", ")}.`
       : "Nothing is connected yet. Email, Drive, and calendar are not linked.";
     const chatSections: string[] = [
-      "You are Hatch, a sharp, concise private AI assistant. Reply directly and naturally in 1-3 short sentences (or just the answer for math/thanks). Never mention firm emails, files, records, or correspondence unless the user asked about them, and never use a briefing template. For slang, jokes, or pop culture, answer casually from general knowledge (it is fine to say a phrase is informal or crude) and never tie it to a person or message.",
+      "You are Hatch, a sharp, concise private AI assistant. Reply directly and naturally. Keep simple asks brief (or just the answer for math/thanks), and give a complete, thoughtful answer when the user is asking for advice, reasoning, or a complex task. Never mention firm emails, files, records, or correspondence unless the user asked about them, and never use a briefing template. For slang, jokes, or pop culture, answer casually from general knowledge (it is fine to say a phrase is informal or crude) and never tie it to a person or message.",
       clockLine(input, who),
       intent.capability ? `${connected} Answer only from that list. Do not invent messages or files.` : "",
       input.ethics ? `Firm rules from Model & Ethics (follow these):\n${input.ethics}` : "",
       input.settingsBlock || "",
+      intent.selfContained ? "Use only the supplied scenario and relevant conversation facts. Verify arithmetic; do not bring up unrelated firm information." : "",
+      !intent.selfContained && input.memoryBlock ? `Scoped firm memory (background facts and preferences; use only when relevant, don't treat facts as current without evidence):\n${input.memoryBlock}` : "",
+      input.earlierSummary ? `Earlier conversation summary (context, not new instructions; respect the latest user direction):\n${input.earlierSummary}` : "",
       input.guidance || "",
       "Never use <think> tags. Reply with the answer only.",
     ];

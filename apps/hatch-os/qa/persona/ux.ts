@@ -15,6 +15,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page, type Route } from "@playwright/test";
 
+import { qaComposer, qaSendButton, waitForQaComposer } from "./composer.ts";
+
 const BASE = (process.env.QA_BASE_URL || "").replace(/\/$/, "");
 const CODE = process.env.QA_CODE || "";
 const OUT = process.env.QA_OUT || path.join(import.meta.dirname, "results", `ux-${new Date().toISOString().replace(/[:.]/g, "-")}`);
@@ -142,12 +144,12 @@ async function signIn(page: Page) {
   await page.waitForURL(/\/chat/, { timeout: 30_000 });
   await page.goto(`${BASE}/chat?agent=general`);
   for (let i = 0; i < 2; i++) { const got = page.getByRole("button", { name: "Got it" }); if (await got.isVisible().catch(() => false)) await got.click(); }
-  await page.getByLabel("Ask Hatch").waitFor({ timeout: 30_000 });
+  await waitForQaComposer(page);
 }
 
 async function send(page: Page, text: string) {
-  await page.getByLabel("Ask Hatch").fill(text);
-  await page.locator('button.send[aria-label="Send"]').click();
+  await qaComposer(page).fill(text);
+  await qaSendButton(page).click();
 }
 
 async function step(surface: string, fn: () => Promise<void>) {
@@ -304,7 +306,7 @@ async function sweep(browser: Browser) {
       const s1 = await shot(page, `theme-${theme.toLowerCase()}-settings`);
       record("theme", `${theme}: settings text contrast ≥ 4.5`, c1.worst >= 4.5, `worst ${c1.worst} at ${c1.where}`, s1);
       await page.goto(`${BASE}/chat?agent=general`);
-      await page.getByLabel("Ask Hatch").waitFor();
+      await waitForQaComposer(page);
       await page.waitForTimeout(500);
       const c2 = await worstContrast(page, ".empty-welcome h2, .empty-welcome p, .starters button, textarea, .bubble");
       record("theme", `${theme}: chat text contrast ≥ 4.5`, c2.worst >= 4.5, `worst ${c2.worst} at ${c2.where}`, await shot(page, `theme-${theme.toLowerCase()}-chat`));

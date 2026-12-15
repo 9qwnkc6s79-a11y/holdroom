@@ -15,6 +15,8 @@ import path from "node:path";
 import { chromium, webkit, type Browser, type Page, type Response } from "@playwright/test";
 import type { PersonaFile, PersonaTurn } from "./types.ts";
 
+import { QA_COMPOSER_SELECTOR, qaComposer, qaSendButton, waitForQaComposer } from "./composer.ts";
+
 const BASE = (process.env.QA_BASE_URL || "").replace(/\/$/, "");
 const CODE = process.env.QA_CODE || "";
 const CASES = process.env.QA_CASES || path.join(import.meta.dirname, "cases.example.json");
@@ -81,7 +83,7 @@ async function signIn(page: Page) {
     const got = page.getByRole("button", { name: "Got it" });
     if (await got.isVisible().catch(() => false)) await got.click();
   }
-  await page.getByLabel("Ask Hatch").waitFor({ timeout: 30_000 });
+  await waitForQaComposer(page);
   await page.waitForTimeout(800);
   const restored = await page.locator(".turn").count();
   if (restored) throw new Error(`expected a fresh thread, found ${restored} restored turns`);
@@ -100,8 +102,8 @@ async function askAndWait(page: Page, ask: string, timeoutMs: number): Promise<{
   };
   page.on("response", onResponse);
   const started = Date.now();
-  await page.getByLabel("Ask Hatch").fill(ask);
-  await page.locator('button.send[aria-label="Send"]').click();
+  await qaComposer(page).fill(ask);
+  await qaSendButton(page).click();
   const deadline = started + timeoutMs;
   while (!done && Date.now() < deadline) await page.waitForTimeout(400);
   const seconds = Math.round((Date.now() - started) / 100) / 10;
@@ -111,12 +113,12 @@ async function askAndWait(page: Page, ask: string, timeoutMs: number): Promise<{
 }
 
 async function layoutChecks(page: Page) {
-  return page.evaluate(() => {
+  return page.evaluate((composerSelector) => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const doc = document.scrollingElement || document.documentElement;
     const noHorizontalScroll = doc.scrollWidth <= vw + 1;
-    const composer = document.querySelector('[aria-label="Ask Hatch"]') as HTMLElement | null;
+    const composer = document.querySelector(composerSelector) as HTMLElement | null;
     const cr = composer?.getBoundingClientRect();
     const composerVisible = Boolean(cr && cr.top >= 0 && cr.bottom <= vh + 1 && cr.width > 0);
     const turns = Array.from(document.querySelectorAll(".turn"));
@@ -134,7 +136,7 @@ async function layoutChecks(page: Page) {
     }).length;
     const chatText = (document.querySelector("main") || document.body).innerText || "";
     return { noHorizontalScroll, composerVisible, lastVisible, noOverflowingBubbles: wide === 0, chatText };
-  });
+  }, QA_COMPOSER_SELECTOR);
 }
 
 function grade(turn: PersonaTurn, done: DoneJson | null, seconds: number, cold: boolean, dom: Awaited<ReturnType<typeof layoutChecks>>, draftShown: boolean) {

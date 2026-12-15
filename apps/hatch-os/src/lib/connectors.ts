@@ -1,3 +1,4 @@
+import { checkOAuthReadiness } from "./oauth-readiness.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { deleteRecord, readRecords, saveRecord } from "./beta-store.ts";
 import { decryptJson, encryptJson, vaultConfigured, vaultKey } from "./vault-crypto.ts";
@@ -859,9 +860,10 @@ export async function testConnector(scope: string, kind: ConnectorKind) {
     await mcpRequest(saved.secret.url, saved.secret.token, "tools/list", {});
     return "MCP server responded.";
   }
-  const saved = await readSecret<GoogleSecret>(scope, kind);
-  if (!saved) throw new Error("That app is not connected.");
-  return `${kind} token is stored.`;
+  if (kind === "google" || kind === "microsoft") {
+    return checkOAuthReadiness(kind, await refreshAccessStatus(scope, kind));
+  }
+  throw new Error("That app is not supported.");
 }
 
 
