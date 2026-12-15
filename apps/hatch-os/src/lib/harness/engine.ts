@@ -1,3 +1,4 @@
+import { calculate, isCalculatorRequest } from "./calculator.ts";
 /**
  * The Hatch agent loop: understand -> gather -> (model <-> tools)* -> answer.
  *
@@ -273,7 +274,7 @@ export function initHarness(input: InitInput): HarnessState {
           ))));
   const plan: PlanStep[] = intent.needsTools
     ? intent.sources.map((source) => {
-        const qs = queriesFor(source, intent);
+        const qs = source === "calendar" && intent.calendarCount ? [""] : queriesFor(source, intent);
         if (source === "mail" && useAnchor && anchor?.emails?.length) {
           const anchorQs = anchor.emails.slice(0, 2).map((em) => `from:${em} OR to:${em}`);
           return { op: "search" as const, source, queries: [...new Set([...anchorQs, ...qs])], tried: 0 };
@@ -300,7 +301,7 @@ export function initHarness(input: InitInput): HarnessState {
     connected: input.connected,
     firmName: input.memory?.firmName,
     userName: input.memory?.user?.name,
-    memoryBlock: renderMemory(input.memory, matches) || undefined,
+    memoryBlock: intent.selfContained ? undefined : renderMemory(input.memory, matches, 2400, input.query) || undefined,
     ethics: input.ethics,
     intent,
     phase: intent.kind === "remember" ? "done" : "gather",
@@ -624,7 +625,7 @@ export function noEmailAnswer(state: HarnessState): string | undefined {
   if (!/\b(?:did|any|anyone|who|somebody|someone|have|was there|is there)\b/i.test(q)) return undefined;
   if (topicalMail(state).length) return undefined;
   const looked = state.searched.some((s) => s.startsWith("mail")) || state.intent.sources.includes("mail");
-  if (!looked) return undefined;
+  if (!looked || state.sourceErrors?.some((e) => e.source === "mail")) return undefined;
   const file = state.evidence.find((e) => (e.source === "files" || e.source === "library") && e.title);
   if (file) return `I found no email about that. I did find a file, "${file.title}", which is not an email.`;
   return "I found no email about that.";
@@ -854,12 +855,27 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   }
 
   if (state.phase === "gather") {
-    if (state.sourceErrors?.length && !state.evidence.length) {
+    const calendarError = state.intent.kind === "schedule" && state.sourceErrors?.some((e) => e.source === "calendar");
+    const calendarEvidence = state.evidence.some((e) => e.source === "calendar" && !e.shallow && !/^No events in that window\.?$/i.test(e.text.trim()));
+    const usableEvidence = assessEvidence(state).kept.some((e) => e.source !== "memory" && !e.shallow && !/^No events in that window\.?$/i.test(e.text.trim()));
+    if (state.sourceErrors?.length && (!usableEvidence || (calendarError && !calendarEvidence))) {
       const msg = formatSourceErrors(state.sourceErrors, state.connected);
       state.answer = msg;
       state.phase = "done";
       pushActivity(state.activity, { kind: "done", label: "Connector error", status: "done" });
       return { kind: "done", text: msg };
+    }
+    if (state.intent.calendarCount) {
+      const calendar = state.evidence.find((e) => e.source === "calendar");
+      if (state.sourceErrors?.length || !calendar) {
+        state.answer = state.sourceErrors?.length ? formatSourceErrors(state.sourceErrors, state.connected) : "I couldn't read your calendar, so I can't confirm the number of events.";
+      } else {
+        const count = /^No events in that window\.?$/i.test(calendar.text.trim()) ? 0 : calendar.text.split("\n").filter((line) => line.trim()).length;
+        state.answer = count === 0 ? "There are no events in that calendar window." : `There ${count === 1 ? "is" : "are"} ${count} event${count === 1 ? "" : "s"} in that calendar window.`;
+      }
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Checked calendar count", status: "done" });
+      return { kind: "done", text: state.answer };
     }
     const listed = calendarHonesty(state);
     if (listed) {
@@ -911,7 +927,10 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     const outcomes = await Promise.all(
       toRun.map(async ({ call }) => {
         try {
-          const result = await deps.runNamed(call);
+          const value = call.name === "calculate" ? calculate(call.arguments.expression) : undefined;
+          const result = call.name === "calculate"
+            ? { ok: value !== undefined, text: value === undefined ? "Invalid arithmetic expression." : String(value), evidence: [] }
+            : await deps.runNamed(call);
           return { call, ok: true as const, result };
         } catch (err) {
           return { call, ok: false as const, err };
@@ -925,7 +944,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         continue;
       }
       const { call, result } = outcome;
-      state.usedTools = true;
+      if (call.name !== "calculate") state.usedTools = true;
       for (const item of result.evidence || []) addEvidence(state, item);
       noteToolResult(state, call, `${call.name}(${argText(call)}) → ${result.ok ? (result.evidence?.length ? `${result.evidence.length} result(s), added to the evidence above` : result.text.slice(0, 300) || "nothing found") : `failed: ${result.text.slice(0, 160)}`}`);
       settleActivity(state.activity, result.ok && (result.evidence?.length || result.text) ? "done" : "failed", result.evidence?.length);
@@ -942,7 +961,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   // A status brief that already read its threads should write once. Extra Hermes tool rounds
   // are what pushed sign briefs past the client's wait with no reply.
   const briefReady = state.intent.kind === "status_brief" && state.evidence.some((e) => !e.shallow && e.source !== "memory" && e.text.length > 80);
-  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady) };
+  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady || (calculatorOnly(state) && state.modelTurns > 0)) };
 }
 
 /** Log a tool result for the next prompt (text protocol) and pair it with its structured call (native protocol). */
@@ -954,12 +973,17 @@ function noteToolResult(state: HarnessState, call: ToolCallLike, line: string) {
   if (idx >= 0) turn.results[idx] = line;
 }
 
+function calculatorOnly(state: HarnessState): boolean {
+  return state.intent.kind === "chat" && !state.intent.needsTools && isCalculatorRequest(state.query);
+}
+
 export function laneFor(state: HarnessState): Lane {
-  return state.intent.needsTools || state.usedTools ? state.config.toolLane : "ask";
+  return !calculatorOnly(state) && (state.intent.needsTools || state.usedTools) ? state.config.toolLane : "ask";
 }
 
 function protocolFor(state: HarnessState, lane: Lane, finalPass: boolean): "text" | "native" | "none" {
   if (finalPass) return "none";
+  if (calculatorOnly(state)) return state.modelTurns === 0 ? "text" : "none";
   if (!state.intent.needsTools && !state.config.chatTools) return "none";
   return state.config.toolProtocol[lane];
 }
@@ -967,7 +991,7 @@ function protocolFor(state: HarnessState, lane: Lane, finalPass: boolean): "text
 function sourceDisplayName(source: SourceKind, connected: string[]): string {
   if (source === "mail") return connected.includes("google") ? "Gmail" : connected.includes("microsoft") ? "Outlook" : "Email";
   if (source === "files") return connected.includes("google") ? "Google Drive" : "OneDrive";
-  if (source === "calendar") return "Google Calendar";
+  if (source === "calendar") return connected.includes("google") ? "Google Calendar" : "Outlook Calendar";
   return "Firm Library";
 }
 
@@ -976,7 +1000,7 @@ function formatSourceErrors(errors: SourceError[], connected: string[]): string 
     const label = sourceDisplayName(e.source, connected);
     if (e.needsReconnect) return `${label} (needs to be reconnected in Settings > Connect apps)`;
     if (e.timedOut) return `${label} (timed out)`;
-    return `${label} (${e.message})`;
+    return `${label} (could not complete the request)`;
   });
   return `Unable to reach ${parts.join("; ")}. Please try again in a moment${errors.some((e) => e.needsReconnect) ? " or reconnect the app in Settings > Connect apps" : ""}.`;
 }
@@ -1097,7 +1121,10 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
   const budget = evidenceBudgetChars(state.config.windows[lane], draft.length + historyChars + state.query.length + state.scratch.join("\n").length);
   const { text: evidenceText } = budgetEvidence(kept, budget);
   const system = draft.replace("§EVIDENCE§", evidenceText);
-  const messages: ChatTurn[] = [{ role: "system", content: system }];
+  const mathInstruction = calculatorOnly(state) && protocol === "text"
+    ? '\n\nFor numerical arithmetic, first call the local calculator instead of guessing. Send up to three calls, each as <tool_call>{"name":"calculate","arguments":{"expression":"(10-3)*4"}}</tool_call>. Use only decimal numbers, +, -, *, / and parentheses; omit commas, currency signs and words. If calculations depend on one another, express them in one formula. Then explain your answer using the actual results.'
+    : "";
+  const messages: ChatTurn[] = [{ role: "system", content: system + mathInstruction }];
   for (const turn of state.history) messages.push({ role: turn.role, content: turn.text.slice(0, 3000) });
   messages.push({ role: "user", content: state.query });
   const nativeTurns = protocol === "native" ? (state.toolTurns || []).filter((t) => t.calls.length) : [];
@@ -1555,7 +1582,7 @@ function parseEmailDraftFromText(state: HarnessState, text: string): EmailDraftC
 /** Feed a finished model job back in. */
 export function applyModelOutput(state: HarnessState, output: { text: string; toolCalls: ToolCallLike[] }, purpose: ModelRequest["purpose"] = "tools") {
   state.modelTurns += 1;
-  const calls = (output.toolCalls || []).filter((call) => call && call.name);
+  const calls = (output.toolCalls || []).filter((call) => call && call.name && (!calculatorOnly(state) || (call.name === "calculate" && state.modelTurns === 1)));
   const draftCall = calls.find((call) => call.name === "email_draft" || (call.name === "email_send" && state.intent.kind === "draft_reply"));
   if (draftCall) {
     const rawToArg = typeof draftCall.arguments?.to === "string" ? draftCall.arguments.to : "";
@@ -2004,6 +2031,11 @@ function renderSignBrief(state: HarnessState, modelText: string): string {
 }
 
 function verifyFinal(state: HarnessState, text: string, draft = false): string {
+  // Plain conversation is not a source-grounded task. Never inject old work facts.
+  if (!draft && !state.intent.needsTools && !state.usedTools && !state.evidence.length) return text;
+  if (!draft && state.sourceErrors?.length && /Report this outage\/timeout honestly|CONNECTOR ERROR:/i.test(text)) {
+    return formatSourceErrors(state.sourceErrors, state.connected);
+  }
   // Runs even when claim-check is off. Live Hermes still writes the lie; this is what the user sees.
   if (!draft) {
     text = replaceEventEditLinks(text, state.evidence);

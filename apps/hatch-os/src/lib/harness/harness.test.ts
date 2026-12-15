@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { analyzeIntent } from "./intent.ts";
 import { buildSystemPrompt } from "./system-prompt.ts";
-import { addFact, emptyMemory, matchEntities, rememberRequest, sanitizeMemory } from "./memory.ts";
+import { addFact, emptyMemory, matchEntities, rememberRequest, renderMemory, sanitizeMemory } from "./memory.ts";
 import { budgetEvidence, compactThread, formatCsvForModel, stripQuoted } from "./context.ts";
 import { applyModelOutput, buildRequest, cleanAnswer, initHarness, runToCompletion, advance } from "./engine.ts";
 import { buildLongThreadContext } from "../thread-history.ts";
@@ -55,6 +55,26 @@ test("remember requests are captured and stored as facts", () => {
   assert.equal(mem.facts.length, 1);
   assert.equal(sanitizeMemory({ people: [{ name: "A", evil: 1 }], facts: "x" }).people[0].name, "A");
   assert.equal(matchEntities("ping lil elm", FIXTURE_MEMORY)[0]?.name, "Little Elm");
+});
+
+test("a crowded firm memory retains preferences, relevant facts, and matched entities within budget", () => {
+  const memory = {
+    ...emptyMemory(),
+    projects: Array.from({ length: 12 }, (_, i) => ({ name: `Synthetic project ${i}`, status: "A".repeat(300) })),
+    people: [{ name: "Synthetic contact", role: "Project lead" }],
+    preferences: ["Use a plain editorial style."],
+    facts: [
+      { text: "The marigold deadline was moved to Friday.", at: "2026-01-01" },
+      ...Array.from({ length: 20 }, (_, i) => ({ text: `Synthetic unrelated note ${i}.`, at: "2026-02-01" })),
+    ],
+  };
+  const matches = matchEntities("Synthetic contact", memory);
+  const block = renderMemory(memory, matches, 600, "What did we decide about the marigold deadline?");
+  assert.ok(block.length <= 600);
+  assert.match(block, /Synthetic contact/);
+  assert.match(block, /Use a plain editorial style/);
+  assert.match(block, /marigold deadline was moved to Friday/);
+  assert.ok(block.split("\n").every(line => /^(Person:|Project:|Preference:|Remembered:|Place:|Firm:|You are helping)/.test(line)));
 });
 
 test("thread compaction drops quoted replies and keeps the newest message whole", () => {
@@ -279,6 +299,24 @@ test("chat turns skip tool schemas and firm-library prompt rules; casual asks st
     assert.ok(!req.messages[0].content.includes("<tool_call>"));
     assert.ok(!req.messages[0].content.includes("Example of the target behavior"));
   }
+});
+
+test("plain chat retains scoped memory and earlier conversation context without tools", () => {
+  const memory = { ...emptyMemory(), preferences: ["Prefer understated designs over playful ones."] };
+  const state = initHarness({
+    query: "write a haiku about cold brew",
+    connected: ["google"],
+    memory,
+    earlierSummary: "User asked: Use navy rather than red.",
+  });
+  assert.equal(state.intent.kind, "chat");
+  assert.equal(state.intent.needsTools, false);
+  const req = buildRequest(state, "ask", false);
+  assert.equal(req.nativeTools, undefined);
+  assert.match(req.messages[0].content, /Prefer understated designs over playful ones/);
+  assert.match(req.messages[0].content, /Use navy rather than red/);
+  assert.ok(!req.messages[0].content.includes("<tool_call>"));
+  assert.ok(!req.messages[0].content.includes("Example of the target behavior"));
 });
 
 test("social calendar routes to Drive files, cal tmrw drops cal noise, and standards drops submit", () => {

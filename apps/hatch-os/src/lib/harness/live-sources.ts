@@ -606,8 +606,8 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
 
   const perAccount = await Promise.all(
     usable.map(async (account) => {
-      const baseUrl = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=15&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`;
-      const primary = await getJsonResult<{ items?: CalendarEventItem[] }>(
+      const baseUrl = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`;
+      const primary = await getJsonResult<{ items?: CalendarEventItem[]; nextPageToken?: string }>(
         `${baseUrl}${cleanQuery ? `&q=${encodeURIComponent(cleanQuery)}` : ""}`,
         account.accessToken,
       );
@@ -625,7 +625,7 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
           items = matched;
         }
       }
-      return { ok: true as const, hits: items.map(formatCalendarHit) };
+      return { ok: true as const, hits: items.map(formatCalendarHit), truncated: Boolean(primary.data.nextPageToken) };
     }),
   );
 
@@ -635,7 +635,7 @@ async function calendarSearch(scope: string, query: string, range?: { from: stri
     const f = failed[0] as { err: Extract<JsonResult<unknown>, { ok: false }> };
     return { ok: false, hits: [], error: f.err.error, timedOut: f.err.timedOut, needsReconnect: f.err.authError };
   }
-  return { ok: true, hits, note: errors[0]?.message };
+  return { ok: true, hits, note: errors[0]?.message || (failed.length ? "Some calendar accounts did not respond." : perAccount.some((result) => result.ok && result.truncated) ? "Calendar result is incomplete." : undefined) };
 }
 
 async function outlookSearch(scope: string, query: string): Promise<SearchResult> {
@@ -684,6 +684,94 @@ async function outlookRead(scope: string, ref: string) {
   };
 }
 
+type GraphFile = { id: string; name?: string; webUrl?: string; lastModifiedDateTime?: string; size?: number; file?: { mimeType?: string } };
+type GraphEvent = { id: string; subject?: string; webLink?: string; start?: { dateTime?: string }; end?: { dateTime?: string }; isAllDay?: boolean; isCancelled?: boolean; showAs?: string };
+const GRAPH_ROOT = "https://graph.microsoft.com/v1.0/me";
+
+export async function graphDriveSearch(token: string, query: string): Promise<SearchResult> {
+  const clean = query.trim().slice(0, 300);
+  const root = clean ? `drive/root/search(q='${encodeURIComponent(clean.replace(/'/g, "''")).replace(/'/g, "%27")}')` : "drive/root/children";
+  const result = await getJsonResult<{ value?: GraphFile[] }>(`${GRAPH_ROOT}/${root}?$top=15&$select=id,name,webUrl,lastModifiedDateTime,file`, token);
+  if (!result.ok) return { ok: false, hits: [], error: result.error, timedOut: result.timedOut, needsReconnect: result.authError };
+  return { ok: true, hits: (result.data.value || []).filter((file) => file.id && file.file).map((file) => ({
+    title: file.name || "Untitled file", ref: `od:${file.id}`, date: file.lastModifiedDateTime, url: file.webUrl,
+  })) };
+}
+
+export async function graphDriveRead(token: string, id: string) {
+  const base = `${GRAPH_ROOT}/drive/items/${encodeURIComponent(id)}`;
+  const result = await getJsonResult<GraphFile>(`${base}?$select=id,name,webUrl,lastModifiedDateTime,size,file`, token);
+  if (!result.ok) return { ok: false, text: "", error: result.error, timedOut: result.timedOut, needsReconnect: result.authError };
+  const file = result.data;
+  const mime = file.file?.mimeType || "";
+  if (!mime.startsWith("text/") && mime !== "application/json" && !/\.(txt|md|csv|json)$/i.test(file.name || "")) {
+    return { ok: false, text: "", error: "This OneDrive file type cannot be read as text." };
+  }
+  try {
+    const res = await fetch(`${base}/content`, { headers: { Authorization: `Bearer ${token}`, Range: "bytes=0-32767" }, signal: AbortSignal.timeout(TIMEOUT) });
+    if (!res.ok) return { ok: false, text: "", error: `OneDrive content HTTP ${res.status}`, needsReconnect: res.status === 401 || res.status === 403 };
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    if (reader) {
+      try {
+        while (text.length < 8000) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          text += decoder.decode(chunk.value.subarray(0, 32768), { stream: true });
+        }
+        text += decoder.decode();
+      } finally { await reader.cancel().catch(() => undefined); }
+    }
+    return { ok: true, title: file.name, date: file.lastModifiedDateTime, url: file.webUrl, text: text.slice(0, 8000) };
+  } catch (error) {
+    return { ok: false, text: "", timedOut: error instanceof Error && /timeout|abort/i.test(error.name), error: "OneDrive content could not be read." };
+  }
+}
+
+export async function graphCalendarSearch(token: string, query: string, range?: { from: string; to: string }): Promise<SearchResult> {
+  const tz = process.env.HATCH_TIME_ZONE || "America/Chicago";
+  const boundary = (day: string, time: string) => {
+    const offset = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" })
+      .formatToParts(new Date(`${day}T${time}Z`)).find((part) => part.type === "timeZoneName")?.value.replace("GMT", "") || "+00:00";
+    return `${day}T${time}${offset}`;
+  };
+  const startDateTime = range ? boundary(range.from, "00:00:00") : new Date().toISOString();
+  const endDateTime = range ? boundary(range.to, "23:59:59") : new Date(Date.now() + 14 * 86400000).toISOString();
+  const params = new URLSearchParams({ startDateTime, endDateTime, $top: "250", $select: "id,subject,webLink,start,end,isAllDay,isCancelled,showAs" });
+  const result = await getJsonResult<{ value?: GraphEvent[]; "@odata.nextLink"?: string }>(`${GRAPH_ROOT}/calendar/calendarView?${params}`, token);
+  if (!result.ok) return { ok: false, hits: [], error: result.error, timedOut: result.timedOut, needsReconnect: result.authError };
+  const words = isAvailabilityOnly(query) ? [] : query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2);
+  const localTime = (value?: string) => {
+    if (!value) return undefined;
+    const date = new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(value) ? value : value + "Z");
+    if (Number.isNaN(+date)) return undefined;
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
+    const get = (key: string) => parts.find((part) => part.type === key)?.value || "";
+    return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}`;
+  };
+  const hits = (result.data.value || [])
+    .filter((event) => !words.length || words.some((word) => (event.subject || "").toLowerCase().includes(word)))
+    .map((event) => formatCalendarHit({
+      id: event.id, summary: event.subject, htmlLink: event.webLink,
+      start: event.isAllDay ? { date: event.start?.dateTime?.slice(0, 10) } : { dateTime: localTime(event.start?.dateTime) },
+      end: event.isAllDay ? { date: event.end?.dateTime?.slice(0, 10) } : { dateTime: localTime(event.end?.dateTime) },
+      status: event.isCancelled ? "cancelled" : undefined, transparency: event.showAs === "free" ? "transparent" : undefined,
+    }));
+  return { ok: true, hits, note: result.data["@odata.nextLink"] ? "Outlook Calendar results are incomplete." : undefined };
+}
+
+async function microsoftReadAccess(scope: string) {
+  const { accounts, errors } = await refreshAccessStatus(scope, "microsoft");
+  const first = errors[0];
+  return {
+    account: accounts[0],
+    error: first?.message || "Microsoft 365 is not connected.",
+    timedOut: first?.reason === "timeout",
+    needsReconnect: first?.needsReconnect,
+  };
+}
+
 export function liveTools(scope: string, opts: { kinds: Set<string>; dateRange?: { from: string; to: string } }): HarnessTools {
   return {
     async search(source: SourceKind, query: string): Promise<SearchResult> {
@@ -708,14 +796,30 @@ export function liveTools(scope: string, opts: { kinds: Set<string>; dateRange?:
         if (!hits.length && errors.length) return errors[0];
         return { ok: true, hits };
       }
-      if (source === "files") return opts.kinds.has("google") ? driveSearch(scope, query) : { ok: true, hits: [] };
-      if (source === "calendar") return opts.kinds.has("google") ? calendarSearch(scope, query, opts.dateRange) : { ok: true, hits: [] };
+      if (source === "files" || source === "calendar") {
+        const lookups: Promise<SearchResult>[] = [];
+        if (opts.kinds.has("google")) lookups.push(source === "files" ? driveSearch(scope, query) : calendarSearch(scope, query, opts.dateRange));
+        if (opts.kinds.has("microsoft")) lookups.push((async () => {
+          const { account, ...failure } = await microsoftReadAccess(scope);
+          if (!account) return { ok: false, hits: [], ...failure };
+          return source === "files" ? graphDriveSearch(account.accessToken, query) : graphCalendarSearch(account.accessToken, query, opts.dateRange);
+        })());
+        const results = await Promise.all(lookups);
+        const successful = results.filter((result) => result.ok);
+        if (!successful.length) return results[0] || { ok: false, hits: [], error: "No applicable connector is linked." };
+        const incomplete = results.find((result) => !result.ok || result.note);
+        return { ok: true, hits: successful.flatMap((result) => result.hits), note: incomplete ? incomplete.note || (incomplete.needsReconnect ? "One connector needs to be reconnected." : "One connector did not respond.") : undefined };
+      }
       const passages = [...(await searchLibraryPassages(scope, query)), ...retrieveFirm(query, 4)];
       return { ok: true, hits: passages.map((p) => ({ title: p.file, body: p.snippet })) };
     },
     async read(source: SourceKind, ref: string) {
       if (source === "mail") return ref.startsWith("o:") ? outlookRead(scope, ref) : gmailRead(scope, ref);
-      if (source === "files") return driveRead(scope, ref);
+      if (source === "files") {
+        if (!ref.startsWith("od:")) return driveRead(scope, ref);
+        const { account, ...failure } = await microsoftReadAccess(scope);
+        return account ? graphDriveRead(account.accessToken, ref.slice(3)) : { ok: false, text: "", ...failure };
+      }
       return { ok: false, text: "" };
     },
   };

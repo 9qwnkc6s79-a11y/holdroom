@@ -47,7 +47,7 @@ export function waitClock(startedAt: number) {
 
 export function waitCopy(startedAt: number, running: boolean, warming = false) {
   const clock = waitClock(startedAt);
-  if (warming) return `Warming up the firm model… the first message after a break can take 2–5 minutes. ${clock}`;
+  if (warming) return `Warming up the firm model… ${clock}`;
   if (running) return `Working… ${clock}`;
   return "Thinking…";
 }

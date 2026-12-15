@@ -21,7 +21,7 @@ import { comingDaysLine, formatNowForPrompt, todayIsoInZone, buildSettingsBlock,
 import { sourcesUsedInAnswer } from "./citations.ts";
 import { forStorage } from "../images.ts";
 import { agentLlmConfig, llmConfig, type LlmEndpoint } from "../llm.ts";
-import { readRunpodHealth, readRunpodJob, runpodEndpointId, submitRunpodChat } from "../runpod-jobs.ts";
+import { readRunpodHealth, readRunpodJob, runpodEndpointId, runpodWaitNote, submitRunpodChat } from "../runpod-jobs.ts";
 import { appendThreadMessages, createThread, getThread, recordAuditEntry, resolveAgent } from "../store.ts";
 import { buildLongThreadContext, withAttachmentText } from "../thread-history.ts";
 import { ensureThreadScoped, saveThreadScoped } from "../thread-store.ts";
@@ -222,7 +222,7 @@ function pack(state: HarnessLiveState, result: Omit<HarnessTurnResult, "threadId
     threadId: state.threadId,
     messageId: state.messageId,
     activity: state.harness.activity.events,
-    status: result.phase === "done" ? "" : status,
+    status: result.phase === "done" ? "" : result.note || status,
     note: result.phase === "wait" ? result.note || status : undefined,
     verification: result.phase === "done" ? state.harness.verification : undefined,
     briefDebug: result.phase === "done" && draftDebugEnabled() ? state.harness.briefDebug : undefined,
@@ -273,16 +273,10 @@ export function isNativeToolRefusal(error: string): boolean {
 async function waitNoteForJob(
   endpoint: LlmEndpoint,
   jobStatus: string,
-  submittedAt: number | undefined,
   fallbackStatus: string,
 ): Promise<string> {
   if (jobStatus === "IN_PROGRESS") return fallbackStatus;
-  const queuedMs = submittedAt ? Date.now() - submittedAt : 0;
-  const health = await readRunpodHealth(endpoint);
-  const cold = (health !== null && health.readyWorkers === 0) || queuedMs >= 20_000;
-  return cold
-    ? "Warming up the firm model… the first message after a break can take 2–5 minutes."
-    : fallbackStatus;
+  return runpodWaitNote(jobStatus, await readRunpodHealth(endpoint), fallbackStatus);
 }
 
 async function submit(state: HarnessLiveState, request: ModelRequest): Promise<HarnessTurnResult> {
@@ -311,11 +305,10 @@ async function submit(state: HarnessLiveState, request: ModelRequest): Promise<H
     readRunpodHealth(endpoint),
   ]);
   state.job = { id: jobId, endpointId, lane, purpose: request.purpose, submittedAt: Date.now(), native: request.protocol === "native" };
-  const cold = health !== null && health.readyWorkers === 0;
   return pack(state, {
     phase: "wait",
     state,
-    note: cold ? "Warming up the firm model… the first message after a break can take 2–5 minutes." : currentStatus(state.harness),
+    note: runpodWaitNote("IN_QUEUE", health, currentStatus(state.harness)),
   });
 }
 
@@ -485,10 +478,12 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
     if (runpodEndpointId(endpoint.rawBase) !== state.job.endpointId) return await finish(state, "That model endpoint is not configured.", undefined, true);
     const job = await readRunpodJob(endpoint, state.job.id);
     if (!job.done && !job.failed) {
-      const note = await waitNoteForJob(endpoint, job.status, state.job.submittedAt, currentStatus(state.harness));
+      const note = await waitNoteForJob(endpoint, job.status, currentStatus(state.harness));
       return pack(state, { phase: "wait", state, note });
     }
     const purpose = state.job.purpose;
+    // Safe operational metrics only: queue delay and actual GPU time are different.
+    console.info("Hatch model job timing", { lane: state.job.lane, purpose, status: job.status, queueMs: job.queueMs, executionMs: job.executionMs });
     const wasNative = Boolean(state.job.native);
     const jobLane = state.job.lane;
     state.job = undefined;
