@@ -40,3 +40,22 @@ test("general requests without a work signal no longer default to searching", ()
     assert.equal(analyzeIntent(query, { connected }).needsTools, false, query);
   }
 });
+
+test("briefs derive the meeting person and location from evidence, not a fixed customer example", async () => {
+  const state = initHarness({ query: "status of the monument sign at Meadow Park", connected: ["google"], todayIso: "2026-12-15" });
+  state.plan = [];
+  state.evidence.push({
+    id: "example-calendar", source: "calendar", title: "Site visit",
+    text: "2026-12-16 10:30 AM — Site visit with Avery Lane at Meadow Park", score: 0.95,
+  });
+  const first = await advance(state, {
+    tools: { search: async () => ({ ok: true, hits: [] }), read: async () => ({ ok: false, text: "" }) },
+    runNamed: async () => ({ ok: false, text: "" }),
+  });
+  assert.equal(first.kind, "model");
+  if (first.kind === "model") {
+    const { applyModelOutput } = await import("./engine.ts");
+    applyModelOutput(state, { text: "Here is the status of the sign.", toolCalls: [] }, first.request.purpose);
+    assert.match(state.answer || "", /Avery Lane at Meadow Park/);
+  }
+});

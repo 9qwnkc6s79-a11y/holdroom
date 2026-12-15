@@ -1,4 +1,4 @@
-import { calculate, isCalculatorRequest } from "./calculator.ts";
+import { calculate, isCalculatorRequest, renderCalculatorResults } from "./calculator.ts";
 /**
  * The Hatch agent loop: understand -> gather -> (model <-> tools)* -> answer.
  *
@@ -216,7 +216,7 @@ export function modelToolSpecs(connected: Set<string>): HarnessToolSpec[] {
     { name: "search_library", description: "Search the firm library (synced notes, uploaded files).", parameters: ["query"], params: q("Keywords, e.g. 'monument sign permit'.") },
   ];
   if (mail) {
-    specs.push({ name: "email_search", description: "Search email. Gmail syntax works: quotes, OR, from:, newer_than:30d.", parameters: ["query"], params: q("Gmail query, e.g. 'from:robert newer_than:30d sign'.") });
+    specs.push({ name: "email_search", description: "Search email. Gmail syntax works: quotes, OR, from:, newer_than:30d.", parameters: ["query"], params: q("Gmail query, e.g. 'from:vendor newer_than:30d sign'.") });
     specs.push({ name: "email_read", description: "Open the full email thread by its ref from the evidence list.", parameters: ["ref"], params: { ref: { type: "string", description: "The ref shown next to the thread in the evidence list." } } });
     specs.push({
       name: "email_draft",
@@ -428,7 +428,7 @@ function dayGap(a?: string, b?: string): number {
   return Number.isFinite(ms) ? ms / 86_400_000 : Infinity;
 }
 
-/** Newer matching mail outranks an older thread whose title happens to share a word (e.g. Robert's latest note vs. an old kickoff thread). */
+/** Newer matching mail outranks an older thread whose title happens to share a word (e.g. a vendor's latest note vs. an old kickoff thread). */
 export function recencyBonus(hitDate: string | undefined, newestDate: string | undefined, termHits: number): number {
   if (!termHits) return 0;
   const gap = dayGap(hitDate, newestDate);
@@ -638,6 +638,19 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     return { kind: "remember", fact: state.intent.fact };
   }
   if (state.phase === "done") return { kind: "done", text: state.answer || "", emailDraft: state.emailDraft };
+  if (state.phase === "gather" && calculatorOnly(state)) {
+    const rawExpression = state.query.trim().replace(/\?$/, "").trim();
+    if (/^[\d.()+*/\s-]+$/.test(rawExpression)) {
+      const calculated = renderCalculatorResults([{ expression: rawExpression }]);
+      if (calculated) {
+        state.answer = calculated;
+        state.phase = "done";
+        pushActivity(state.activity, { kind: "done", label: "Calculation checked", status: "done" });
+        return { kind: "done", text: calculated };
+      }
+    }
+  }
+
   if (state.phase === "approval" && state.heldCall) return { kind: "approval", call: state.heldCall, text: state.answer || "" };
 
   const recordSourceError = (source: SourceKind, err: Omit<SourceError, "source">) => {
@@ -911,6 +924,15 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   if (state.phase === "tools") {
     if (deps.outOfTime?.()) return { kind: "yield" };
     const calls = state.pendingCalls.splice(0, 3);
+    if (calculatorOnly(state)) {
+      const computed = renderCalculatorResults(calls.filter((call) => call.name === "calculate").map((call) => call.arguments));
+      if (computed) {
+        state.answer = computed;
+        state.phase = "done";
+        pushActivity(state.activity, { kind: "done", label: "Calculation checked", status: "done" });
+        return { kind: "done", text: computed };
+      }
+    }
     const toRun: { call: ToolCallLike; sig: string }[] = [];
     for (const call of calls) {
       const label = toolLabel(call);
@@ -961,7 +983,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
   // A status brief that already read its threads should write once. Extra Hermes tool rounds
   // are what pushed sign briefs past the client's wait with no reply.
   const briefReady = state.intent.kind === "status_brief" && state.evidence.some((e) => !e.shallow && e.source !== "memory" && e.text.length > 80);
-  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady || (calculatorOnly(state) && state.modelTurns > 0)) };
+  return { kind: "model", request: buildRequest(state, laneFor(state), lastTurn || briefReady || (calculatorOnly(state) && state.modelTurns >= 2)) };
 }
 
 /** Log a tool result for the next prompt (text protocol) and pair it with its structured call (native protocol). */
@@ -983,7 +1005,7 @@ export function laneFor(state: HarnessState): Lane {
 
 function protocolFor(state: HarnessState, lane: Lane, finalPass: boolean): "text" | "native" | "none" {
   if (finalPass) return "none";
-  if (calculatorOnly(state)) return state.modelTurns === 0 ? "text" : "none";
+  if (calculatorOnly(state)) return state.modelTurns < 2 ? "text" : "none";
   if (!state.intent.needsTools && !state.config.chatTools) return "none";
   return state.config.toolProtocol[lane];
 }
@@ -1122,7 +1144,7 @@ export function buildRequest(state: HarnessState, lane: Lane, finalPass: boolean
   const { text: evidenceText } = budgetEvidence(kept, budget);
   const system = draft.replace("§EVIDENCE§", evidenceText);
   const mathInstruction = calculatorOnly(state) && protocol === "text"
-    ? '\n\nFor numerical arithmetic, first call the local calculator instead of guessing. Send up to three calls, each as <tool_call>{"name":"calculate","arguments":{"expression":"(10-3)*4"}}</tool_call>. Use only decimal numbers, +, -, *, / and parentheses; omit commas, currency signs and words. If calculations depend on one another, express them in one formula. Then explain your answer using the actual results.'
+    ? '\n\nFor numerical arithmetic, return ONLY up to three local calculator calls and no answer text. Hatch will evaluate your formulas and display the exact results. Example: <tool_call>{"name":"calculate","arguments":{"label":"Net amount","expression":"(10-3)*4"}}</tool_call>. Choose one formula for each requested result. Labels describe the calculation without numbers or results. Expressions accept decimal numbers, +, -, *, / and parentheses; omit commas, currency signs and words.'
     : "";
   const messages: ChatTurn[] = [{ role: "system", content: system + mathInstruction }];
   for (const turn of state.history) messages.push({ role: turn.role, content: turn.text.slice(0, 3000) });
@@ -1248,7 +1270,7 @@ function isBulkMail(item: Evidence): boolean {
   return isBulkText(`${item.title}\n${item.text}\n${item.meta?.inReplyTo || ""}\n${item.meta?.references || ""}`);
 }
 
-const DRAFT_TOPIC_STOP = /^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your|from|have|want|just|going|would|could|should|there|their|robert|hyman)$/;
+const DRAFT_TOPIC_STOP = /^(draft|reply|email|about|saying|ahead|with|style|please|write|send|that|this|them|your|from|have|want|just|going|would|could|should|there|their)$/;
 
 function draftTopicWords(state: HarnessState): string[] {
   const person = askedPerson(state.query);
@@ -1307,7 +1329,7 @@ function correspondentRank(kind: "direct" | "mixed" | "third" | "none"): number 
   return 0;
 }
 
-/** Higher is a better reply thread. Bulk mail and threads without the person sort last. A direct Daniel↔Robert thread outranks Robert writing the city. */
+/** Higher is a better reply thread. Bulk mail and threads without the person sort last. A direct user-to-vendor thread outranks a vendor writing a third party. */
 function draftHitRank(state: HarnessState, hit: Hit): number {
   const person = askedPerson(state.query);
   if (isBulkText(`${hit.title}\n${hit.headers || ""}\n${hit.snippet || ""}\n${hit.replyTo || ""}`)) return -1;
@@ -1396,7 +1418,7 @@ function selectDraftMail(state: HarnessState, _rawRef: string, rawTo: string): E
   return chosen;
 }
 
-/** A reply to Robert goes to Robert's address, never a placeholder and never someone else's thread. */
+/** A reply to a recipient goes to that recipient's address, never a placeholder and never someone else's thread. */
 function resolveDraftAddress(rawTo: string, state: HarnessState): string {
   const people = namedAddresses(state);
   const person = askedPerson(state.query) || askedPerson(`to ${rawTo}`);
@@ -1582,7 +1604,28 @@ function parseEmailDraftFromText(state: HarnessState, text: string): EmailDraftC
 /** Feed a finished model job back in. */
 export function applyModelOutput(state: HarnessState, output: { text: string; toolCalls: ToolCallLike[] }, purpose: ModelRequest["purpose"] = "tools") {
   state.modelTurns += 1;
-  const calls = (output.toolCalls || []).filter((call) => call && call.name && (!calculatorOnly(state) || (call.name === "calculate" && state.modelTurns === 1)));
+  if (calculatorOnly(state)) {
+    const requested = (output.toolCalls || []).filter((call) => call?.name === "calculate").slice(0, 3);
+    const computed = renderCalculatorResults(requested.map((call) => call.arguments));
+    if (computed) {
+      // Do not ask a second model to paraphrase exact numbers. The model plans
+      // the expressions; local arithmetic supplies the answer.
+      state.answer = computed;
+      state.phase = "done";
+      pushActivity(state.activity, { kind: "done", label: "Calculation checked", status: "done" });
+      return;
+    }
+    if (state.modelTurns < 2) {
+      state.scratch.push("Calculator was not called with a valid expression. Return calculator calls only; no unverified arithmetic.");
+      state.phase = "model";
+      return;
+    }
+    state.answer = "I couldn't verify that calculation. Try stating the numbers or arithmetic expression directly.";
+    state.phase = "done";
+    pushActivity(state.activity, { kind: "done", label: "Calculation unavailable", status: "done" });
+    return;
+  }
+  const calls = (output.toolCalls || []).filter((call) => call && call.name);
   const draftCall = calls.find((call) => call.name === "email_draft" || (call.name === "email_send" && state.intent.kind === "draft_reply"));
   if (draftCall) {
     const rawToArg = typeof draftCall.arguments?.to === "string" ? draftCall.arguments.to : "";
@@ -1899,6 +1942,13 @@ function factRef(item: Evidence): string {
   return item.ref || item.meta?.gmailThreadId || item.id || "";
 }
 
+/** Only name the counterparty and location if the returned text explicitly names them. */
+function visitParticipants(blob: string): { party: string; place: string } {
+  const party = blob.match(/\bsite visit with ([\p{L} .'-]{1,60}?)(?=\s+(?:at|on|for)\b|[;\n.]|$)/iu)?.[1]?.trim();
+  const place = blob.match(/(?:[Ss]ite visit|[Ss]ee you|[Mm]eet)[^\n.]{0,140}\bat\s+([A-Z][\p{L}'’-]*(?:\s+[A-Z][\p{L}'’-]*){0,4})(?=\s+(?:on|at|for|with)\b|\s*[.\n,;]|$)/u)?.[1]?.trim();
+  return { party: party ? ` ${party}` : "", place: place ? ` at ${place}` : "" };
+}
+
 /** The agreed visit is the site-visit event, or "tomorrow at <time>" counted from that message's date. Never a Date: clock or a different thread. */
 function signVisitLine(evidence: Evidence[]): BriefFact {
   const cal = evidence.find((item) => item.source === "calendar" && /site visit/i.test(`${item.title}\n${item.text}`));
@@ -1907,10 +1957,10 @@ function signVisitLine(evidence: Evidence[]): BriefFact {
     const iso = `${cal.date || ""}\n${blob}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
     const time = blob.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
     if (iso && time) {
-      const place = /little elm/i.test(blob) || evidence.some((item) => /little elm/i.test(`${item.title}\n${item.text}`) && /see you|tomorrow at|site visit/i.test(item.text)) ? " at Little Elm" : "";
+      const { party, place } = visitParticipants(blob);
       const link = cal.url && !/eventedit/i.test(cal.url) ? ` [Site visit](${cal.url})` : "";
       const sourceSentence = blob.split("\n").map((row) => row.trim()).find((row) => row.includes(iso[1]) || /site visit/i.test(row)) || cal.title;
-      return { line: `You agreed to meet Robert Hyman${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`, sourceSentence, ref: factRef(cal) };
+      return { line: `You agreed to meet${party}${place} on ${dayLabel(iso[1])} at ${time[1]}.${link}`, sourceSentence, ref: factRef(cal) };
     }
   }
   for (const item of evidence) {
@@ -1929,8 +1979,8 @@ function signVisitLine(evidence: Evidence[]): BriefFact {
       const visitSentence = block.sentences.find((row) => /\b(?:see you|site visit)\b/i.test(row)) || "";
       const dateSentence = (iso && block.sentences.find((row) => row.includes(iso[1]))) || (named && block.sentences.find((row) => row.toLowerCase().includes(named.toLowerCase()))) || "";
       const sourceSentence = dateSentence && dateSentence !== visitSentence ? `${visitSentence} ${dateSentence}`.trim() : visitSentence;
-      const place = /little elm/i.test(`${blob}\n${item.title}`) ? " at Little Elm" : "";
-      return { line: `You agreed to meet Robert Hyman${place} on ${when} at ${time}.`, sourceSentence, ref: factRef(item) };
+      const { party, place } = visitParticipants(blob);
+      return { line: `You agreed to meet${party}${place} on ${when} at ${time}.`, sourceSentence, ref: factRef(item) };
     }
   }
   return EMPTY_FACT;
@@ -1967,7 +2017,7 @@ function moneyToken(raw: string): string {
   return Number.isFinite(n) ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : raw;
 }
 
-/** $21,695.00 is the pre-tax subtotal. The quote total is the final / with-tax price. */
+/** A pre-tax subtotal must not outrank the stated final or with-tax price. */
 function signQuoteLine(evidence: Evidence[]): BriefFact {
   const item = evidence.find((row) => row.source === "mail" && /monument sign/i.test(`${row.title}\n${row.text}`) && /\$\s?\d/.test(row.text));
   if (!item) return EMPTY_FACT;
