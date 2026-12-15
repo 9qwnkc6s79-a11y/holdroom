@@ -34,7 +34,10 @@ export async function POST(req: Request) {
     // The web client can still hold a local thread id ("local-…") for a thread
     // the server created; find the thread that owns this message instead.
     const owner = (await listThreadsScoped(auth.session.scope)).find((t) => t.messages?.some((m) => m.id === body.messageId));
-    if (owner) threadId = owner.id;
+    if (!owner || !(await ensureThreadScoped(auth.session.scope, owner.id))) {
+      return NextResponse.json({ error: "Approval not found in this account." }, { status: 404 });
+    }
+    threadId = owner.id;
   }
   const result = await applyApprovalDecision({
     threadId,
