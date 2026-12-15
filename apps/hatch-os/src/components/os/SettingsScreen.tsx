@@ -8,6 +8,7 @@ import { AuditScreen } from "@/components/os/AuditScreen";
 import { InitialAvatar } from "@/components/os/Avatar";
 import { IconChevronLeft, IconChevronRight, IconX } from "@/components/os/Icons";
 import { ConnectApps } from "@/components/os/ConnectApps";
+import { MemorySettings } from "@/components/os/MemorySettings";
 import { ModelEthics } from "@/components/os/ModelEthics";
 import { VaultScreen } from "@/components/os/VaultScreen";
 
@@ -196,7 +197,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
               <span className="chev" aria-hidden="true"><IconChevronRight /></span>
             </button>
             <button type="button" className="set-row" onClick={() => setPage("memory")}>
-              <span className="set-main"><strong>Import memory</strong></span>
+              <span className="set-main"><strong>Memory</strong><span>Review what Hatch remembers</span></span>
               <span className="chev" aria-hidden="true"><IconChevronRight /></span>
             </button>
             <button type="button" className="set-row" onClick={() => setPage("audit")}>
@@ -327,11 +328,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
               </button>
             </section>
           ) : null}
-          {page === "memory" ? (
-            <section className="set-card">
-              <p className="set-note">Import is not connected. Agent memory stays in each chat on this system.</p>
-            </section>
-          ) : null}
+          {page === "memory" ? <MemorySettings /> : null}
           {page === "audit" ? <AuditScreen embedded /> : null}
           {page === "members" ? (
             <section className="set-card">
@@ -380,7 +377,7 @@ function titleFor(page: Page) {
     zone: "Time zone",
     hardware: "Hatch hardware",
     devices: "Devices",
-    memory: "Import memory",
+    memory: "Memory",
     audit: "Audit log",
     members: "Members",
     appearance: "Appearance",

@@ -36,7 +36,8 @@ import type { RunpodChatBody } from "../runpod-jobs.ts";
 import { advance, applyModelOutput, currentStatus, draftDebugEnabled, finishRemember, initHarness, type BriefDebug, type HarnessConfig, type HarnessState, type HarnessTools, type Lane, type ModelRequest, type ToolCallLike } from "./engine.ts";
 import type { ActivityEvent } from "./events.ts";
 import { liveRunNamed, liveTools } from "./live-sources.ts";
-import { loadMemory, rememberFact } from "./memory-store.ts";
+import { loadMemory, loadMemoryVersion, rememberFact } from "./memory-store.ts";
+import { memoryRecallRequest, renderMemoryRecall } from "./memory.ts";
 
 export interface HarnessLiveState {
   version: 2;
@@ -351,7 +352,11 @@ async function drive(state: HarnessLiveState, startedAt: number): Promise<Harnes
     const next = await advance(state.harness, deps(state, startedAt));
     if (next.kind === "yield") return pack(state, { phase: "wait", state });
     if (next.kind === "remember") {
-      await rememberFact(state.testerCode, next.fact).catch(() => undefined);
+      try {
+        await rememberFact(state.testerCode, next.fact);
+      } catch {
+        return await finish(state,"I couldn't confirm that was saved to memory. Please try again.");
+      }
       finishRemember(state.harness, next.fact);
       continue;
     }
@@ -388,6 +393,14 @@ export async function startHarnessTurn(input: HarnessTurnInput): Promise<Harness
     { name: "ask", ok: true, detail: scrubVaultSecrets(`${agent.name}: ${query}`).slice(0, 400), departmentId: workspaceId },
     { actor: input.actor || "signed-in", agentId: agent.id, kind: "ask" },
   );
+  const recall=memoryRecallRequest(query);
+  if(recall!==null && !input.attachments?.length){
+    const state:HarnessLiveState={version:2,threadId:thread.id,messageId:newChatMessage("assistant","").id,agentId:agent.id,actor:input.actor||"signed-in",workspaceId,testerCode:scope,startedAt,harness:initHarness({query,connected:[]})};
+    let answer:string;
+    try{answer=renderMemoryRecall((await loadMemoryVersion(scope)).memory,recall);}
+    catch{answer="I couldn't read your saved memory right now. Please try again.";}
+    return finish(state,answer);
+  }
   const [ethics, connectors, memory, routineDoc, ethicsChange] = await Promise.all([
     loadEthics(scope, agent.id),
     listConnectors(scope).catch(() => []),

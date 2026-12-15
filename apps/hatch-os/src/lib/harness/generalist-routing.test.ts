@@ -69,3 +69,34 @@ test("fictional conversational revisions stay with the scenario instead of searc
   assert.equal(analyzeIntent("And search my Gmail for the actual missed deadline.", { connected, history }).needsTools, true);
   assert.equal(analyzeIntent("Do not search my email; just explain how to approach a missed deadline.", { connected }).needsTools, false);
 });
+
+test("explicit connector questions preserve the requested answer rather than forcing a project brief", async () => {
+  const { applyModelOutput } = await import("./engine.ts");
+  const state = initHarness({ query: "Using Gmail, what was the quoted total for the monument sign including tax? Give me only the amount and date.", connected: ["google"], todayIso: "2026-12-15" });
+  state.plan = [];
+  state.usedTools = true;
+  state.evidence.push({ id: "fictional-quote", source: "mail", title: "Monument sign quote", text: "Date: December 10, 2026\nThe quoted total including tax is $1,234.56.", score: 0.95 });
+  const first = await advance(state, { tools: { search: async () => ({ ok: true, hits: [] }), read: async () => ({ ok: false, text: "" }) }, runNamed: async () => ({ ok: false, text: "" }) });
+  assert.equal(first.kind, "model");
+  if (first.kind === "model") {
+    applyModelOutput(state, { text: "$1,234.56 — December 10, 2026.", toolCalls: [] }, first.request.purpose);
+    assert.match(state.answer || "", /\$1,234\.56/);
+    assert.doesNotMatch(state.answer || "", /here is where|stands|site plan/i);
+    assert.equal(state.briefDebug, undefined);
+  }
+});
+
+test("an unrelated site visit is not automatically a monument-sign brief", async () => {
+  const { applyModelOutput } = await import("./engine.ts");
+  const state = initHarness({ query: "What's the latest on the site visit for the fictional warehouse?", connected: ["google"] });
+  state.plan = [];
+  state.usedTools = true;
+  state.evidence.push({ id: "fictional-warehouse", source: "mail", title: "Warehouse site visit", text: "The site visit was postponed due to rain.", score: 0.95 });
+  const first = await advance(state, { tools: { search: async () => ({ ok: true, hits: [] }), read: async () => ({ ok: false, text: "" }) }, runNamed: async () => ({ ok: false, text: "" }) });
+  assert.equal(first.kind, "model");
+  if (first.kind === "model") {
+    applyModelOutput(state, { text: "The warehouse visit was postponed due to rain.", toolCalls: [] }, first.request.purpose);
+    assert.match(state.answer || "", /postponed due to rain/);
+    assert.doesNotMatch(state.answer || "", /monument sign/);
+  }
+});

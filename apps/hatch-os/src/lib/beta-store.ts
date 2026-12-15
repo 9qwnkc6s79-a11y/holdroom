@@ -1,7 +1,9 @@
 import "./preview-overrides.ts";
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { del, get, list, put } from "@vercel/blob";
+import { BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import { createHash } from "node:crypto";
+import { atomicWriteFile, withFileLock } from "./atomic-json.ts";
 import { dailyMessageCap, safeCode } from "./testers.ts";
 
 const ROOT = "hatch-beta";
@@ -95,6 +97,51 @@ export async function readRecord<T>(folder: string, name: string): Promise<T | n
 
 export async function saveRecord(folder: string, name: string, data: unknown) {
   await writeText(`${folder}/${name}.json`, JSON.stringify(data));
+}
+
+/** Strict versioned read for read-modify-write operations. Missing is not the
+ * same as an unreadable record. A revision refers to the exact stored bytes. */
+export async function readVersionedRecord<T>(folder:string,name:string):Promise<{value:T|null;revision:string|null}>{
+  const pathname=`${folder}/${name}.json`;
+  if(blobEnabled()){
+    const blob=await get(`${ROOT}/${pathname}`,{access:"private",useCache:false});
+    if(!blob)return {value:null,revision:null};
+    if(blob.statusCode!==200||!blob.blob.etag)throw new Error("The stored record version could not be read.");
+    return {value:JSON.parse(await new Response(blob.stream).text()) as T,revision:blob.blob.etag};
+  }
+  return readLocalVersioned<T>(path.join(localRoot(),pathname));
+}
+
+function readLocalVersioned<T>(file:string):{value:T|null;revision:string|null}{
+  let raw:string;
+  try{raw=readFileSync(file,"utf8");}
+  catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return {value:null,revision:null};throw error;}
+  return {value:JSON.parse(raw) as T,revision:createHash("sha256").update(raw).digest("hex")};
+}
+
+/** Compare-and-set. Retry the mutation only when an actual conflict is observed. */
+export async function writeVersionedRecord(folder:string,name:string,data:unknown,expectedRevision:string|null):Promise<boolean>{
+  const pathname=`${folder}/${name}.json`;
+  const body=JSON.stringify(data);
+  if(blobEnabled()){
+    try{
+      await put(`${ROOT}/${pathname}`,body,{access:"private",addRandomSuffix:false,allowOverwrite:expectedRevision!==null,contentType:"application/json",...(expectedRevision===null?{}:{ifMatch:expectedRevision})});
+      return true;
+    }catch(error){
+      if(error instanceof BlobPreconditionFailedError)return false;
+      // Create-only conflicts are not consistently typed by older Blob SDKs.
+      // Confirm a different revision before treating an ambiguous write as a conflict.
+      const current=await readVersionedRecord(folder,name);
+      if(current.revision!==expectedRevision)return false;
+      throw error;
+    }
+  }
+  const file=path.join(localRoot(),pathname);
+  return withFileLock(file,()=>{
+    if(readLocalVersioned(file).revision!==expectedRevision)return false;
+    atomicWriteFile(file,body);
+    return true;
+  });
 }
 
 /** Bounded parallelism avoids a long serial Blob download chain without adding extra reads. */

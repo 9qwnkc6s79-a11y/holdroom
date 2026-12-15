@@ -250,3 +250,35 @@ export function sanitizeMemory(raw: unknown): FirmMemory {
   base.facts = arr(r.facts, 100).flatMap((f) => (str(f.text, 400) ? [{ text: str(f.text, 400)!, at: str(f.at, 40) || new Date().toISOString() }] : []));
   return base;
 }
+
+/** An explicit request to inspect saved memory, not connected records or chat history. */
+export function memoryRecallRequest(query:string):string|null{
+  const raw=query.trim().replace(/[?!.]+$/,"").trim();
+  if(/\b(?:last chat|previous chat|earlier chat|last time|this conversation|previous conversation|our conversation)\b/i.test(raw))return null;
+  const match=raw.match(/^(?:please\s+)?(?:what (?:do|did) you remember|what have you (?:saved|remembered)(?: in memory)?|what's in your memory|what is in your memory)(?:\s+about\s+(.+))?$/i);
+  if(match)return match[1]?.trim()||"";
+  const question=raw.match(/^(?:please\s+)?do you remember (?:anything )?about\s+(.+)$/i);
+  return question?.[1]?.trim()||null;
+}
+
+/** A deterministic answer composed only from the user's actual saved notes. */
+export function renderMemoryRecall(memory:FirmMemory,topic:string):string{
+  const subject=normalize(topic);
+  const generic=!subject||["me","myself","my preferences","our firm","everything","us"].includes(subject);
+  const stop=new Set(["what","about","remember","your","my","our","the","and","have","does","doesnt","anything"]);
+  const words=(text:string)=>normalize(text).split(/[^a-z0-9]+/).filter(word=>word.length>=3&&!stop.has(word));
+  const terms=words(topic);
+  const relevant=(line:string)=>generic||terms.some(term=>words(line).includes(term))||(subject.length>=3&&normalize(line).includes(subject));
+  const notes:string[]=[];
+  if(memory.user&&generic&&memory.user.name)notes.push(`Name: ${memory.user.name}${memory.user.role?` (${memory.user.role})`:""}`);
+  for(const preference of memory.preferences||[])if(relevant(preference))notes.push(`Preference: ${preference}`);
+  for(const fact of [...(memory.facts||[])].reverse())if(relevant(fact.text))notes.push(fact.text);
+  if(!generic){
+    for(const p of memory.people||[])if(relevant([p.name,...(p.aliases||[]),p.role,p.org,p.notes].filter(Boolean).join(" ")))notes.push([p.name,p.role,p.org,p.notes].filter(Boolean).join(" — "));
+    for(const p of memory.projects||[])if(relevant([p.name,...(p.aliases||[]),p.place,p.status].filter(Boolean).join(" ")))notes.push([p.name,p.place,p.status].filter(Boolean).join(" — "));
+    for(const p of memory.places||[])if(relevant([p.name,...(p.aliases||[])].join(" ")))notes.push(p.name);
+  }
+  const unique=[...new Set(notes.map(note=>note.trim()).filter(Boolean))];
+  if(!unique.length)return generic?"I don't have any saved notes about you yet. You can say “Remember that…” to add one.":`I don't have a saved note about ${topic}. I can look in connected sources if you ask.`;
+  return `Here's what you've saved in memory:\n\n${unique.slice(0,10).map(note=>`- ${note}`).join("\n")}${unique.length>10?"\n\nYou can review the rest in Settings → Memory.":""}`;
+}

@@ -1949,11 +1949,17 @@ function dayLabel(iso: string): string {
 }
 
 function isSignBrief(state: HarnessState): boolean {
-  if (state.intent.kind === "draft_reply" || state.intent.kind === "schedule") return false;
-  const followUp = /\b(?:tax|how much|site plan|waiting|did i send)\b/i.test(state.query);
-  const history = followUp ? state.history.slice(-6).map((turn) => turn.text).join(" ") : "";
-  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")} ${history}`.toLowerCase();
-  return /\b(?:monument sign|site plan|site visit)\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet|tax)\b/.test(blob));
+  if (state.intent.kind === "draft_reply" || state.intent.kind === "schedule" || state.intent.explicitProvider) return false;
+  // A targeted question must keep its own answer shape; do not replace a quote,
+  // existence check, or requested format with a canned project briefing.
+  if (/\b(?:only|just|exactly|one sentence|yes or no|quoted total|give me|tell me|whether|how many)\b/i.test(state.query)) return false;
+  const statusAsk = /\b(?:status|brief|latest|update on|up to speed|catch me up|where.*stand|recap|rundown|progress|next step)\b/i.test(state.query);
+  // Preserve the existing compact follow-up behavior in an active sign brief.
+  const briefFollowUp = /^(?:and\s+)?(?:how much(?:\s+w(?:ith)?\s+tax)?|did i send (?:him |her |them )?the site plan|did the site plan go out|who(?:'s| is)? waiting on who(?: with the sign(?: again)?)?)\s*[?.!]*$/i.test(state.query.trim());
+  if (!statusAsk && !briefFollowUp) return false;
+  const history = briefFollowUp ? state.history.slice(-6).map((turn) => turn.text).join(" ") : "";
+  const blob = `${state.query} ${state.anchor?.topic || ""} ${(state.anchor?.subjects || []).join(" ")} ${history} ${briefFollowUp ? state.evidence.filter(item => item.source === "mail").map(item => item.title).join(" ") : ""}`.toLowerCase();
+  return /\bmonument sign\b/.test(blob) || (/\bsign\b/.test(blob) && /\b(?:brief|status|waiting|next|permit|visit|plan|meet|tax)\b/.test(blob));
 }
 
 function chicagoIso(ms: number): string {
@@ -2121,6 +2127,7 @@ function renderSignBrief(state: HarnessState, modelText: string): string {
     ...statedWait,
     whoWaits && !sourceSaysWaiting ? "Nothing in the thread says anyone is waiting." : "",
   ].filter(Boolean);
+  if (!facts.length) return modelText.trim() || "I couldn’t verify the requested details from the sources I found.";
   const lines = [briefOpener(modelText, source, state.userName || ""), ...facts];
   return lines.filter((sentence) => {
     if (/nothing in the thread says anyone is waiting/i.test(sentence)) return true;
@@ -2167,7 +2174,7 @@ function verifyFinal(state: HarnessState, text: string, draft = false): string {
     kinds: [...new Set([...(prev?.kinds || []), ...result.unsupported.map((c) => c.kind)])],
   };
   const answered = draft ? result.text : invoiceGrounding(state, result.text);
-  if (!draft && isSignBrief(state)) return renderSignBrief(state, text);
+  if (!draft && isSignBrief(state)) return renderSignBrief(state, answered);
   return answered;
 }
 
