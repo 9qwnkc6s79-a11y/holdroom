@@ -163,36 +163,56 @@ export function matchEntities(query: string, memory: FirmMemory | null | undefin
   return out;
 }
 
-/** Plain-text memory block for the system prompt. Kept short on purpose. */
-export function renderMemory(memory: FirmMemory | null | undefined, matches: EntityMatch[], maxChars = 2400): string {
-  if (!memory) return "";
-  const lines: string[] = [];
-  if (memory.firmName) lines.push(`Firm: ${memory.firmName}.`);
-  if (memory.user?.name) lines.push(`You are helping ${memory.user.name}${memory.user.role ? `, ${memory.user.role}` : ""}.`);
+/** Plain-text memory block. Prioritize directly useful memory rather than chopping a directory listing. */
+export function renderMemory(memory: FirmMemory | null | undefined, matches: EntityMatch[], maxChars = 2400, query = ""): string {
+  if (!memory || maxChars <= 0) return "";
+  const identity: string[] = [];
+  if (memory.firmName) identity.push(`Firm: ${memory.firmName}.`);
+  if (memory.user?.name) identity.push(`You are helping ${memory.user.name}${memory.user.role ? `, ${memory.user.role}` : ""}.`);
   const matchedNames = new Set(matches.map((match) => match.name));
-  const projects = [...(memory.projects || [])].sort((a, b) => Number(matchedNames.has(b.name)) - Number(matchedNames.has(a.name)));
-  for (const project of projects.slice(0, 12)) {
+  const matched: string[] = [];
+  const background: string[] = [];
+  const addEntity = (name: string, line: string) => (matchedNames.has(name) ? matched : background).push(line);
+  const select = <T extends { name: string }>(rows: T[], cap: number) =>
+    [...rows].sort((a, b) => Number(matchedNames.has(b.name)) - Number(matchedNames.has(a.name))).slice(0, cap);
+  for (const project of select(memory.projects || [], 12)) {
     const bits = [project.name];
     if (project.aliases?.length) bits.push(`aka ${project.aliases.join(", ")}`);
     if (project.place) bits.push(`at ${project.place}`);
     if (project.people?.length) bits.push(`people: ${project.people.join(", ")}`);
     if (project.status) bits.push(`last known: ${project.status}`);
-    lines.push(`Project: ${bits.join("; ")}.`);
+    addEntity(project.name, `Project: ${bits.join("; ")}.`);
   }
-  for (const person of (memory.people || []).slice(0, 20)) {
+  for (const person of select(memory.people || [], 20)) {
     const bits = [person.name];
     if (person.role) bits.push(person.role);
     if (person.org) bits.push(person.org);
     if (person.email) bits.push(person.email);
-    lines.push(`Person: ${bits.join(", ")}.`);
+    addEntity(person.name, `Person: ${bits.join(", ")}.`);
   }
-  for (const place of (memory.places || []).slice(0, 10)) {
-    lines.push(`Place: ${place.name}${place.aliases?.length ? ` (aka ${place.aliases.join(", ")})` : ""}.`);
+  for (const place of select(memory.places || [], 10)) {
+    addEntity(place.name, `Place: ${place.name}${place.aliases?.length ? ` (aka ${place.aliases.join(", ")})` : ""}.`);
   }
-  for (const pref of (memory.preferences || []).slice(0, 10)) lines.push(`Preference: ${pref}`);
-  for (const fact of (memory.facts || []).slice(-15)) lines.push(`Remembered: ${fact.text}`);
-  const text = lines.join("\n");
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+  const common = new Set(["what", "when", "where", "which", "about", "please", "could", "would", "should", "have", "that", "this", "then", "with", "from", "tell", "decide", "your", "remember", "something"]);
+  const words = (value: string) => normalize(value).split(/[^a-z0-9]+/).filter(word => word.length >= 4 && !common.has(word));
+  const terms = new Set(words([query, ...matches.map(m => m.name)].join(" ")));
+  const facts = (memory.facts || []).map((fact, i) => ({
+    fact, i, score: new Set(words(fact.text).filter(word => terms.has(word))).size,
+  })).sort((a, b) => b.score - a.score || b.i - a.i).slice(0, 15);
+  const relevant = facts.filter(row => row.score > 0).map(row => `Remembered: ${row.fact.text}`);
+  const recent = facts.filter(row => row.score === 0).map(row => `Remembered: ${row.fact.text}`);
+  const preferences = (memory.preferences || []).slice(0, 10).map(pref => `Preference: ${pref}`);
+  const lines: string[] = [];
+  let length = 0;
+  // Never let unrelated directory entries or a single oversized entry erase preferences and remembered facts.
+  for (const line of [...identity, ...preferences, ...matched, ...relevant, ...recent, ...background]) {
+    const normalized = line.replace(/\s+/g, " ").trim();
+    const next = normalized.length + (lines.length ? 1 : 0);
+    if (length + next > maxChars) continue;
+    lines.push(normalized);
+    length += next;
+  }
+  return lines.join("\n");
 }
 
 /** "remember that Tom is our GC" -> "Tom is our GC". */
