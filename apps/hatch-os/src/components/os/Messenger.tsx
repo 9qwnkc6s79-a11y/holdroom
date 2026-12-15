@@ -14,6 +14,7 @@ import { AGENT_COLORS, FIRM_MODEL, type HatchAgent } from "@/lib/agents";
 import { FINANCE, HQ_OPS, LEGAL, NORTH_DESK, SOUTH_DESK, workspaceLabel } from "@/lib/departments";
 import { ACCEPT_ATTR, kindFromFilename } from "@/lib/files";
 import { browserImageDataUrl } from "@/lib/image-client";
+import { chatProgress, visibleChatSources, webComposerControls } from "@/lib/chat-presentation";
 import { forStorage, isRasterImage } from "@/lib/images";
 import { dropPending, readPending, upsertPending, waitCopy, type PendingJob } from "@/lib/pending";
 import { mergeThreads, readTranscripts, richerThread, writeTranscripts } from "@/lib/transcripts";
@@ -24,6 +25,7 @@ interface LivePayload {
   phase?: "wait" | "done";
   state?: unknown;
   note?: string;
+  status?: string;
   text?: string;
   tools?: ToolEvent[];
   sources?: Source[];
@@ -515,15 +517,15 @@ export function Messenger() {
     setStatusNote("");
   }
 
-  async function followJob(job: PendingJob) {
+  async function followJob(job: PendingJob, initialStatus = "Thinking…") {
     if (pollsRef.current.has(job.assistantId)) return;
     pollsRef.current.add(job.assistantId);
     busyRef.current = true;
     setStreaming(true);
     let state = job.state;
     let delay = 2000;
-    let activeNote = "Thinking…";
-    let warming = false;
+    let activeNote = initialStatus;
+    let warming = /warming up/i.test(activeNote);
     const paint = (patch: Partial<ChatMessage>) => {
       mapMessages(job.agentId, job.departmentId as ChatThread["departmentId"], (current) =>
         current.map((item) => (item.id === job.assistantId ? { ...item, ...patch } : item)),
@@ -574,9 +576,8 @@ export function Messenger() {
         }
         if (payload.phase === "wait" && payload.state) {
           state = payload.state;
-          const rawNote = (payload.note || "").trim();
-          warming = /warming up/i.test(rawNote);
-          activeNote = rawNote || "Thinking…";
+          activeNote = chatProgress(payload);
+          warming = /warming up/i.test(activeNote);
           upsertPending({ ...job, state });
           setStatusNote(warming ? waitCopy(job.startedAt, false, true) : activeNote);
           await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -723,10 +724,10 @@ export function Messenger() {
             state: payload.state,
           };
           upsertPending(job);
-          const rawNote = (payload.note || "").trim();
-          setStatusNote(rawNote || "Thinking…");
+          const progress = chatProgress(payload);
+          setStatusNote(progress);
           handed = true;
-          await followJob(job);
+          await followJob(job, progress);
           return;
         }
         finalText = payload.text || "";
@@ -759,6 +760,7 @@ export function Messenger() {
             if (payload.done) {
               if (typeof payload.text === "string") finalText = payload.text;
               tools = payload.tools || [];
+              sources = payload.sources || [];
               approval = payload.approval;
               if (payload.messageId) messageId = payload.messageId;
               modelOffline = Boolean(payload.modelOffline);
@@ -979,6 +981,7 @@ export function Messenger() {
                 {visibleMessages.map((message) => {
                   const parsed = choicesOf(message.text);
                   const mine = message.role === "user";
+                  const usedSources = mine ? [] : visibleChatSources([message.text, message.emailDraft?.body].filter(Boolean).join("\n"), message.sources);
                   return (
                     <div
                       key={message.id}
@@ -1000,13 +1003,9 @@ export function Messenger() {
                             {!message.done && !parsed.body ? <span className="os-caret" /> : null}
                           </div>
                         ) : null}
-                        {!mine && message.sources?.some((src) => Boolean(src.url)) ? (
+                        {usedSources.length ? (
                           <div className="source-pills" aria-label="Sources">
-                            {message.sources
-                              .filter((src): src is Source & { url: string } => Boolean(src.url && /^https?:\/\//i.test(src.url)))
-                              .filter((src, idx, arr) => arr.findIndex((x) => x.url === src.url) === idx)
-                              .slice(0, 4)
-                              .map((src, idx) => (
+                            {usedSources.map((src, idx) => (
                                 <a key={`${message.id}-src-${idx}`} href={src.url} target="_blank" rel="noreferrer" className="source-pill">
                                   <span>{src.room}</span>
                                   <strong>{src.file || 'Source'}</strong>
@@ -1137,8 +1136,8 @@ export function Messenger() {
                       }
                     }}
                   />
-                  <button type="button" className="mic" aria-label="Dictate" onClick={dictate}><IconMic /></button>
-                  {draft.trim() || chips.length ? (
+                  {webComposerControls(draft, chips.length).showMic ? <button type="button" className="mic" aria-label="Dictate" onClick={dictate}><IconMic /></button> : null}
+                  {webComposerControls(draft, chips.length).showSend ? (
                     <button type="submit" className="voice-go" aria-label="Send">
                       <IconArrowUp />
                     </button>
