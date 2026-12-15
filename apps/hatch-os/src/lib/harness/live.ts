@@ -551,7 +551,7 @@ export async function advanceHarnessTurn(state: HarnessLiveState): Promise<Harne
       state.harness.config.windows = { ...state.harness.config.windows, [jobLane]: { ...win, contextTokens: Math.floor(win.contextTokens * 0.72) } };
       return drive(state, startedAt);
     }
-    if (job.failed) return await finish(state, `The model is offline. ${job.error || "The firm model failed."} Nothing was sent to an outside AI lab.`, undefined, true);
+    if (job.failed || job.outputError) return await finish(state, "The firm model couldn’t finish this reply. Please try again. Nothing was sent to an outside AI lab.", undefined, true);
     applyModelOutput(state.harness, { text: job.text, toolCalls: job.toolCalls }, purpose);
   } else {
     const fresh=await getThreadScoped(state.testerCode,state.threadId);

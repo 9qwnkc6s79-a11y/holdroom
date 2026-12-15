@@ -42,6 +42,8 @@ export interface Intent {
   /** A request for the number of calendar events, not their contents. */
   calendarCount?: boolean;
   recentMetadata?: RecentMetadataRequest;
+  /** Explicit yes/no (and optional latest-match date) without opening the email. */
+  mailExistence?: { latestDate: boolean };
   explicitProvider?: "google" | "microsoft";
 }
 
@@ -502,7 +504,15 @@ export function analyzeIntent(
       /\b(?:calendar\s+)?events?\s*[,;]?\s+and\s+(?:just\s+|only\s+)?(?:the\s+)?(?:number|count)\b/i.test(raw)) &&
     !/\b(?:events?\s+(?:with|about|named|containing|titled)|only events?\s+for)\b/i.test(raw);
   if (calendarCount) sources = hasCalendar ? ["calendar"] : [];
-  return { kind, needsTools, sources, dateRange, calendarCount, explicitProvider, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
+  // The person explicitly requested metadata only. Keep general lookup questions
+  // on the existing model-driven path. Do not count capped search results as a total.
+  const existenceSuffix = raw.match(/(?:[.!?;,]\s*|\s+and\s+)(?:please\s+)?(?:tell|give|report)\s+(?:me\s+)?(?:only|just)\s+(?:whether|if)\s+(?:a matching (?:email|thread) exists|you found matching (?:emails|threads)|there (?:is|are) (?:any )?matching (?:emails|threads))(?:(?:\s+and\s+)(?:the )?date of the latest matching (?:email|thread))?\s*(?=[.;!?]|$)/i);
+  const trailing = existenceSuffix ? raw.slice((existenceSuffix.index || 0) + existenceSuffix[0].length).replace(/^[.?!;,\s]+/, "") : "";
+  const metadataOnly = !trailing || /^(?:(?:do not|don't|never)\s+(?:include|mention|reveal|show|print|disclose|return)\b[^.!?]*(?:[.!?]\s*|$)|if\s+(?:you|the connector)\b[^.!?]*(?:[.!?]\s*|$))+$/i.test(trailing);
+  const mailExistence = kind === "find" && explicitProvider === "google" && sources.length === 1 && sources[0] === "mail" && terms.length && !followUp && /\babout\b/i.test(searchRaw) && !/\b(?:from|to):/i.test(searchRaw) && existenceSuffix && metadataOnly
+    ? { latestDate: /date of the latest matching/i.test(existenceSuffix[0]) }
+    : undefined;
+  return { kind, needsTools, sources, dateRange, calendarCount, explicitProvider, mailExistence, widenQuery: followUp ? newTerms.join(" ") || topicQuery : topicQuery, entities, terms, phrases: uniqPhrases, queries: [...new Set(queries)].filter(Boolean).slice(0, 5), timeFilter, answerShape, followUp };
 }
 
 const MONTH_NUM: Record<string, number> = {

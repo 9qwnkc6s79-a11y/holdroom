@@ -5,8 +5,9 @@ import { answerUsesSource } from "./harness/citations.ts";
 export function chatProgress(payload: { status?: string; note?: string }): string {
   const status = (payload.status || "").trim();
   const note = (payload.note || "").trim();
-  // Preserve an explicit cold-start explanation instead of displaying generic thinking.
-  if (/warming up/i.test(note)) return note;
+  // The job scheduler knows whether inference is actually running. Do not
+  // hide a queue/worker/capacity state behind a generic harness phase.
+  if (/warming up|waiting (?:in|for)|checking the firm model status|stopping/i.test(note)) return note;
   return status || note || "Thinking…";
 }
 
@@ -26,4 +27,13 @@ export function visibleChatSources(answer: string, sources: Source[] | undefined
       seen.add(src.url);
       return true;
     }).slice(0, 4);
+}
+
+/** Give the person an honest elapsed time without replacing the current step. */
+export function elapsedChatProgress(note: string, startedAt: number, now = Date.now()): string {
+  const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (elapsed < 12) return note || "Thinking…";
+  const mins = Math.floor(elapsed / 60);
+  const secs = String(elapsed % 60).padStart(2, "0");
+  return `${note || "Thinking…"} · ${mins}:${secs}`;
 }
