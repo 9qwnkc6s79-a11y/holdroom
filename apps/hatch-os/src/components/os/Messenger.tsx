@@ -17,6 +17,7 @@ import { browserImageDataUrl } from "@/lib/image-client";
 import { chatProgress, visibleChatSources, webComposerControls } from "@/lib/chat-presentation";
 import { forStorage, isRasterImage } from "@/lib/images";
 import { dropPending, readPending, upsertPending, waitCopy, type PendingJob } from "@/lib/pending";
+import { browserCacheOwner, isCurrentBrowserCache } from "@/lib/client-session-cache";
 import { mergeThreads, readTranscripts, richerThread, writeTranscripts } from "@/lib/transcripts";
 import { RoutineProposalCard, type RoutineEdits } from "@/components/os/RoutineProposalCard";
 import type { ApprovalCard, ChatAttachment, ChatMessage, ChatThread, EmailDraftCard as EmailDraftCardType, Routine, Source, ToolEvent } from "@/lib/types";
@@ -137,6 +138,7 @@ export function Messenger() {
   const params = useSearchParams();
   const router = useRouter();
   const { session } = useHatch();
+  const cacheOwner = useRef(browserCacheOwner()).current;
   const agentId = params.get("agent");
   const [wide, setWide] = useState(false);
   const [agents, setAgents] = useState<HatchAgent[]>([]);
@@ -208,6 +210,7 @@ export function Messenger() {
   }, []);
 
   function extraAgents(): HatchAgent[] {
+    if (!isCurrentBrowserCache(cacheOwner)) return [];
     try {
       return JSON.parse(localStorage.getItem("hatch-extra-agents") || "[]") as HatchAgent[];
     } catch {
@@ -216,13 +219,15 @@ export function Messenger() {
   }
 
   function rememberAgent(agent: HatchAgent) {
+    if (!isCurrentBrowserCache(cacheOwner)) return;
     const next = [agent, ...extraAgents().filter((item) => item.id !== agent.id)].slice(0, 40);
     localStorage.setItem("hatch-extra-agents", JSON.stringify(next));
   }
 
   function rememberConversation(agentId: string, threadId: string, departmentId: string, messages: ChatMessage[], title?: string) {
+    if (!isCurrentBrowserCache(cacheOwner)) return;
     const now = new Date().toISOString();
-    const prev = readTranscripts().find((item) => item.agentId === agentId);
+    const prev = readTranscripts(cacheOwner).find((item) => item.agentId === agentId);
     const thread: ChatThread = {
       id: threadId || prev?.id || `local-${agentId}`,
       agentId,
@@ -233,14 +238,15 @@ export function Messenger() {
       updatedAt: now,
       messages,
     };
-    const next = [thread, ...readTranscripts().filter((item) => item.agentId !== agentId)].slice(0, 30);
-    writeTranscripts(next);
+    const next = [thread, ...readTranscripts(cacheOwner).filter((item) => item.agentId !== agentId)].slice(0, 30);
+    writeTranscripts(next, cacheOwner);
     setThreads((current) => [thread, ...current.filter((item) => item.agentId !== agentId)]);
     setActiveThread(thread.id);
     setMessages(messages);
   }
 
   async function load() {
+    if (!isCurrentBrowserCache(cacheOwner)) return;
     // The roster and history are separate resources. A slow history sync must
     // never block the assistant list or prevent the user opening an assistant.
     const agentsLoad = (async () => {
@@ -248,6 +254,7 @@ export function Messenger() {
         const response = await fetch("/api/agents", { cache: "no-store", signal: AbortSignal.timeout(12000) });
         if (!response.ok) throw new Error("Assistant roster unavailable");
         const data = (await response.json()) as { agents?: HatchAgent[] };
+        if (!isCurrentBrowserCache(cacheOwner)) return;
         const server = data.agents || [];
         const ids = new Set(server.map((item) => item.id));
         setAgents([...server, ...extraAgents().filter((item) => !ids.has(item.id))]);
@@ -263,9 +270,11 @@ export function Messenger() {
         const response = await fetch("/api/threads", { cache: "no-store", signal: AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error("Conversation history unavailable");
         const serverThreads = ((await response.json()) as { threads?: ChatThread[] }).threads || [];
+        if (!isCurrentBrowserCache(cacheOwner)) return;
         setThreads((current) => {
-          const merged = mergeThreads(mergeThreads(readTranscripts(), current), serverThreads);
-          writeTranscripts(merged);
+          if (!isCurrentBrowserCache(cacheOwner)) return [];
+          const merged = mergeThreads(mergeThreads(readTranscripts(cacheOwner), current), serverThreads);
+          writeTranscripts(merged, cacheOwner);
           return merged;
         });
         setHistoryLoadError(false);
@@ -278,18 +287,18 @@ export function Messenger() {
   }
 
   useEffect(() => {
-    const local = readTranscripts();
+    const local = readTranscripts(cacheOwner);
     if (local.length) setThreads(local);
     void load().catch(() => undefined);
     const onRefresh = () => void load();
     window.addEventListener("hatch-refresh", onRefresh);
     return () => window.removeEventListener("hatch-refresh", onRefresh);
-  }, []);
+  }, [cacheOwner]);
 
   useEffect(() => {
     const resume = () => {
       if (document.visibilityState === "hidden") return;
-      for (const job of readPending()) void followRef.current(job);
+      for (const job of readPending(cacheOwner)) void followRef.current(job);
     };
     resume();
     document.addEventListener("visibilitychange", resume);
@@ -298,7 +307,7 @@ export function Messenger() {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("pageshow", resume);
     };
-  }, [agentId]);
+  }, [agentId, cacheOwner]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -329,7 +338,7 @@ export function Messenger() {
       setActiveThread(null);
       return;
     }
-    const saved = readTranscripts().find((item) => item.agentId === agent.id);
+    const saved = readTranscripts(cacheOwner).find((item) => item.agentId === agent.id);
     const chosen = richerThread(saved, latest.get(agent.id));
     const switched = shownAgent.current !== agent.id;
     shownAgent.current = agent.id;
@@ -352,10 +361,11 @@ export function Messenger() {
         lastScrollTopRef.current = el.scrollTop;
       });
     }
+    if (!isCurrentBrowserCache(cacheOwner)) return;
     const next = { ...seenMap(), [agent.id]: new Date().toISOString() };
     localStorage.setItem("hatch-seen", JSON.stringify(next));
     setSeen(next);
-  }, [agent, latest, streaming]);
+  }, [agent, latest, streaming, cacheOwner]);
 
   const lastMessage = messages[messages.length - 1];
   const contentScrollKey = `${messages.length}:${lastMessage?.id || ""}:${lastMessage?.text?.length || 0}:${lastMessage?.emailDraft?.id || ""}:${lastMessage?.approval?.id || ""}`;
@@ -469,7 +479,7 @@ export function Messenger() {
   }
 
   function threadIdFor(agentId: string) {
-    return readTranscripts().find((item) => item.agentId === agentId)?.id || `local-${agentId}`;
+    return readTranscripts(cacheOwner).find((item) => item.agentId === agentId)?.id || `local-${agentId}`;
   }
 
   function writeMessages(agentId: string, departmentId: string, messages: ChatMessage[], title?: string) {
@@ -477,7 +487,7 @@ export function Messenger() {
   }
 
   function mapMessages(agentId: string, departmentId: string, map: (messages: ChatMessage[]) => ChatMessage[]) {
-    const current = readTranscripts().find((item) => item.agentId === agentId)?.messages || [];
+    const current = readTranscripts(cacheOwner).find((item) => item.agentId === agentId)?.messages || [];
     writeMessages(agentId, departmentId, map(current));
   }
 
@@ -539,16 +549,17 @@ export function Messenger() {
   }
 
   function stopReply() {
+    if (!isCurrentBrowserCache(cacheOwner)) return;
     const job=pendingTurnRef.current;
     if(!job||job.agentId!==agent?.id)return;
     stopRequests.current.add(job.assistantId);
-    upsertPending({...job,cancelRequested:true});
+    upsertPending({...job,cancelRequested:true}, cacheOwner);
     setStopping(true);
     setStatusNote("Stopping the firm model…");
   }
 
   async function followJob(job: PendingJob, initialStatus = "Thinking…") {
-    if (pollsRef.current.has(job.assistantId)) return;
+    if (!isCurrentBrowserCache(cacheOwner) || pollsRef.current.has(job.assistantId)) return;
     pollsRef.current.add(job.assistantId);
     pendingTurnRef.current=job;
     setPendingAgent(job.agentId);
@@ -575,7 +586,7 @@ export function Messenger() {
       }
     }, 1000);
     try {
-      while (true) {
+      while (isCurrentBrowserCache(cacheOwner)) {
         let next: Response;
         try {
           const cancelling=stopRequests.current.has(job.assistantId);
@@ -594,9 +605,10 @@ export function Messenger() {
           delay = Math.min(delay * 2, 15000);
           continue;
         }
+        if (!isCurrentBrowserCache(cacheOwner)) break;
         if (!next.ok) {
           if (next.status === 401 || next.status === 403) {
-            dropPending(job.assistantId);
+            dropPending(job.assistantId, cacheOwner);
             paint({ done: true, failed: true, retryQuery: job.query, text: explainFailure(null, next.status) });
             break;
           }
@@ -610,12 +622,13 @@ export function Messenger() {
         }
         delay = 2000;
         const payload = (await next.json()) as LivePayload;
+        if (!isCurrentBrowserCache(cacheOwner)) break;
         if (payload.threadId) {
           rememberConversation(
             job.agentId,
             payload.threadId,
             job.departmentId as ChatThread["departmentId"],
-            readTranscripts().find((item) => item.agentId === job.agentId)?.messages || [],
+            readTranscripts(cacheOwner).find((item) => item.agentId === job.agentId)?.messages || [],
           );
           if (agent?.id === job.agentId) setActiveThread(payload.threadId);
         }
@@ -625,12 +638,12 @@ export function Messenger() {
           warming = /warming up/i.test(activeNote);
           const cancelling=stopRequests.current.has(job.assistantId);
           pendingTurnRef.current={...job,state,cancelRequested:cancelling};
-          upsertPending(pendingTurnRef.current);
+          upsertPending(pendingTurnRef.current, cacheOwner);
           setStatusNote(cancelling?"Stopping the firm model…":warming ? waitCopy(job.startedAt, false, true) : activeNote);
           if(!cancelling)await new Promise((resolve) => setTimeout(resolve, 2500));
           continue;
         }
-        dropPending(job.assistantId);
+        dropPending(job.assistantId, cacheOwner);
         const hasDraft = Boolean(payload.emailDraft);
         const textOut = hasDraft ? (payload.text || "") : (payload.text || (payload.modelOffline ? explainFailure(new Error("offline")) : "The model returned an empty reply."));
         const failed = (!payload.text && !hasDraft) || Boolean(payload.modelOffline);
@@ -657,7 +670,7 @@ export function Messenger() {
       setPendingAgent(null);
       setStopping(false);
       const owner = agentsRef.current.find((item) => item.id === job.agentId);
-      if (owner) releaseTurn(owner);
+      if (owner && isCurrentBrowserCache(cacheOwner)) releaseTurn(owner);
       else {
         busyRef.current = false;
         setStreaming(false);
@@ -672,7 +685,7 @@ export function Messenger() {
     existingUserId?: string,
     opts?: { voice?: boolean; display?: string; attachments?: ChatAttachment[]; context?: string },
   ) {
-    if (!session) return;
+    if (!session || !isCurrentBrowserCache(cacheOwner)) return;
     busyRef.current = true;
     setStreaming(true);
     const startedAt = Date.now();
@@ -743,6 +756,7 @@ export function Messenger() {
           attachments: opts?.attachments,
         }),
       });
+      if (!isCurrentBrowserCache(cacheOwner)) return;
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;
         const error = new Error(data?.error || `Request failed (${res.status})`) as Error & { status?: number };
@@ -759,8 +773,9 @@ export function Messenger() {
       let modelOffline = false;
       if (!contentType.includes("text/event-stream")) {
         const payload = JSON.parse(await res.text()) as LivePayload;
+        if (!isCurrentBrowserCache(cacheOwner)) return;
         if (payload.threadId) {
-          const curMsgs = readTranscripts().find((item) => item.agentId === target.id)?.messages || [];
+          const curMsgs = readTranscripts(cacheOwner).find((item) => item.agentId === target.id)?.messages || [];
           rememberConversation(target.id, payload.threadId, target.departmentId, curMsgs);
           if (agent?.id === target.id) setActiveThread(payload.threadId);
         }
@@ -774,7 +789,7 @@ export function Messenger() {
             voice: opts?.voice,
             state: payload.state,
           };
-          upsertPending(job);
+          upsertPending(job, cacheOwner);
           const progress = chatProgress(payload);
           setStatusNote(progress);
           handed = true;
@@ -797,6 +812,7 @@ export function Messenger() {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
+          if (!isCurrentBrowserCache(cacheOwner)) { await reader.cancel(); return; }
           buffer += decoder.decode(value, { stream: true });
           const parts = buffer.split("\n\n");
           buffer = parts.pop() || "";
@@ -830,7 +846,7 @@ export function Messenger() {
     } catch (err) {
       fail(err, failureStatus(err));
     } finally {
-      if (!handed) releaseTurn(target);
+      if (!handed && isCurrentBrowserCache(cacheOwner)) releaseTurn(target);
     }
   }
 
@@ -1317,7 +1333,7 @@ export function Messenger() {
   );
 
   async function decide(message: ChatMessage, decision: "approved" | "cancelled", edits?: RoutineEdits): Promise<string | null> {
-    if (!activeThread || !message.approval) return null;
+    if (!isCurrentBrowserCache(cacheOwner) || !activeThread || !message.approval) return null;
     const res = await fetch("/api/approvals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1335,7 +1351,7 @@ export function Messenger() {
     const data = (await res.json().catch(() => null)) as { message?: ChatMessage; error?: string };
     if (!res.ok) return data?.error || "Could not save that.";
     if (data?.message && agent) {
-      const next = (readTranscripts().find((item) => item.agentId === agent.id)?.messages || messages).map((item) =>
+      const next = (readTranscripts(cacheOwner).find((item) => item.agentId === agent.id)?.messages || messages).map((item) =>
         item.id === message.id ? data.message! : item,
       );
       rememberConversation(agent.id, activeThread, agent.departmentId, next);
@@ -1344,10 +1360,10 @@ export function Messenger() {
   }
 
   async function react(message: ChatMessage, emoji: string) {
-    if (!activeThread) return;
+    if (!isCurrentBrowserCache(cacheOwner) || !activeThread) return;
     const reactions = Array.from(new Set([...(message.reactions || []), emoji]));
     if (agent) {
-      const next = (readTranscripts().find((item) => item.agentId === agent.id)?.messages || messages).map((item) =>
+      const next = (readTranscripts(cacheOwner).find((item) => item.agentId === agent.id)?.messages || messages).map((item) =>
         item.id === message.id ? { ...item, reactions } : item,
       );
       rememberConversation(agent.id, activeThread, agent.departmentId, next);

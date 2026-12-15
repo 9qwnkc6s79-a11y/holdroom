@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { demoModeEnabled } from "@/lib/demo";
 import { FINANCE, HQ_OPS, LEGAL, NORTH_DESK, SOUTH_DESK } from "@/lib/departments";
-import { clearSessionCookie, setSessionCookie, signSessionToken } from "@/lib/session-auth";
+import { browserSessionBinding, clearSessionCookie, requireSession, setSessionCookie, signSessionToken, verifySessionToken } from "@/lib/session-auth";
 import { appReviewCode, testerByCode } from "@/lib/testers";
 
 export const dynamic = "force-dynamic";
@@ -60,6 +60,7 @@ export async function POST(req: Request) {
   const res = NextResponse.json(
     {
       ok: true,
+      cacheBinding: browserSessionBinding(verifySessionToken(token)!),
       token,
       method,
       deviceName: device,
@@ -77,6 +78,19 @@ export async function POST(req: Request) {
   );
   setSessionCookie(res, token, req.url);
   return res;
+}
+
+/** Validate the actual cookie before displaying private browser-cached UI. */
+export async function GET(req: Request) {
+  const auth = requireSession(req);
+  if (auth.error) return auth.error;
+  const session = auth.session;
+  return NextResponse.json({
+    cacheBinding: browserSessionBinding(session),
+    role: session.role, testerLabel: session.label,
+    departments: session.departments, enterprise: session.enterprise,
+    homeDepartment: session.homeDepartment,
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(req: Request) {

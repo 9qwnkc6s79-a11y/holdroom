@@ -26,6 +26,7 @@ import { EMPTY_AGENT_PREFS, parseAgentCache, parseAgentPrefs, presentAgents, wit
 import { BUILTIN_AGENTS, agentOrBuiltin, isSeededAgent } from "@/lib/builtins";
 import { accessibleDepartments, acceptedFilename, activityLine, explainFailure, isWaitStatus, kindFromFilename, presenceState } from "@/lib/derive";
 import { kvGet, kvSet } from "@/lib/kv";
+import { accountCacheKey } from "@/lib/account-cache";
 import { isPhoto, keepImage, preparePhoto } from "@/lib/photos";
 import { hapticWarning } from "@/lib/haptics";
 import type { SphereState } from "@/shader/sphereStates";
@@ -156,9 +157,11 @@ export function HatchProvider({ children }: { children: ReactNode }) {
         hostStatus(),
         ...departments.map((id) => listFiles(id)),
       ]);
+      if (sessionRef.current !== current) return;
       if (agentsResult.status === "fulfilled") {
         setRawAgents(agentsResult.value);
-        void kvSet(AGENT_CACHE_KEY, JSON.stringify(agentsResult.value));
+        const key = accountCacheKey(AGENT_CACHE_KEY, current.cacheBinding);
+        if (key) void kvSet(key, JSON.stringify(agentsResult.value));
       }
       if (threadsResult.status === "fulfilled") {
         threadsRef.current = threadsResult.value;
@@ -169,7 +172,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
       const failed = [agentsResult, threadsResult].find((result) => result.status === "rejected");
       setHostError(failed && failed.status === "rejected" ? messageOf(failed.reason) : "");
     } finally {
-      setRefreshing(false);
+      if (sessionRef.current === current) setRefreshing(false);
     }
   }, []);
 
@@ -190,9 +193,11 @@ export function HatchProvider({ children }: { children: ReactNode }) {
     }
     let cancel = false;
     void (async () => {
+      const agentKey = accountCacheKey(AGENT_CACHE_KEY, session.cacheBinding);
+      const prefsKey = accountCacheKey(AGENT_PREFS_KEY, session.cacheBinding);
       const [cached, stored] = await Promise.all([
-        kvGet(AGENT_CACHE_KEY).then(parseAgentCache),
-        kvGet(AGENT_PREFS_KEY).then(parseAgentPrefs),
+        (agentKey ? kvGet(agentKey) : Promise.resolve(null)).then(parseAgentCache),
+        (prefsKey ? kvGet(prefsKey) : Promise.resolve(null)).then(parseAgentPrefs),
       ]);
       if (cancel) return;
       setPrefs(stored);
@@ -583,7 +588,8 @@ export function HatchProvider({ children }: { children: ReactNode }) {
   const rememberPrefs = useCallback(async (next: AgentPrefs) => {
     prefsRef.current = next;
     setPrefs(next);
-    await kvSet(AGENT_PREFS_KEY, JSON.stringify(next));
+    const key = accountCacheKey(AGENT_PREFS_KEY, sessionRef.current?.cacheBinding);
+    if (key) await kvSet(key, JSON.stringify(next));
   }, []);
 
   const pushAgent = useCallback(async (agent: Agent) => {
@@ -624,10 +630,13 @@ export function HatchProvider({ children }: { children: ReactNode }) {
     if (!isSeededAgent(id)) {
       if (!demoMode()) {
         try {
+          const currentSession = sessionRef.current;
           await deleteAgentRequest(id);
+          if (sessionRef.current !== currentSession) return "deleted" as const;
           setRawAgents((current) => {
             const next = current.filter((agent) => agent.id !== id);
-            void kvSet(AGENT_CACHE_KEY, JSON.stringify(next));
+            const key = accountCacheKey(AGENT_CACHE_KEY, currentSession?.cacheBinding);
+            if (key) void kvSet(key, JSON.stringify(next));
             return next;
           });
           return "deleted" as const;

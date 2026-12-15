@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { browserCacheOwner, isCurrentBrowserCache, CACHE_OWNER } from "@/lib/client-session-cache";
 import { isAcceptedFilename, kindFromFilename, REJECT_COPY } from "@/lib/files";
 import {
   ENTERPRISE,
@@ -174,24 +175,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    const owner = browserCacheOwner();
+    if (!owner) return;
     try {
       const [deptRes, threadRes] = await Promise.all([
         fetch("/api/departments", { cache: "no-store" }),
         fetch("/api/threads", { cache: "no-store" }),
       ]);
+      if (!isCurrentBrowserCache(owner)) return;
       if (deptRes.ok) {
         const data = (await deptRes.json()) as {
           departments?: Department[];
           enterprise?: Department;
           handoffs?: Handoff[];
         };
+        if (!isCurrentBrowserCache(owner)) return;
         if (data.departments?.length) setDepartments(data.departments);
         setFolders((data.departments || []).flatMap((d) => d.folders || []));
         if (data.handoffs) setHandoffs(data.handoffs);
       }
       if (threadRes.ok) {
         const data = (await threadRes.json()) as { threads?: ChatThread[] };
-        if (data.threads) setThreads(data.threads);
+        if (isCurrentBrowserCache(owner) && data.threads) setThreads(data.threads);
       }
     } catch {
       /* keep stubs */
@@ -199,20 +204,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const stored = readSession();
-    if (stored) {
-      const next = asSession(stored);
-      setSession(next);
-      setDevices((prev) =>
-        prev.map((d) => (d.current ? { ...d, name: stored.deviceName, lastSeen: "This session" } : d)),
-      );
-      const land = landingWorkspace(next);
-      setCurrentWorkspaceId(land);
-      const lastThread = readThreadForWorkspace(land);
-      if (lastThread) setCurrentThreadId(lastThread);
+    let active = true;
+    async function boot() {
+      const stored = readSession();
+      if (!stored) {
+        clearSession();
+        if (active) setReady(true);
+        return;
+      }
+      try {
+        const res = await fetch("/api/auth/pair", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+        const data = await res.json();
+        if (!active) return;
+        if (!res.ok || typeof data.cacheBinding !== "string" || !data.cacheBinding) throw new Error("Session not verified");
+        // Old, unbound caches are cleared on first verification. If the actual
+        // cookie belongs to a different account, never reuse old local metadata.
+        const same = browserCacheOwner() === data.cacheBinding;
+        const next = asSession({
+          ...data, deviceName: same ? stored.deviceName : "This browser",
+          method: same ? stored.method : "totp", inviteCode: same ? stored.inviteCode : "",
+        });
+        writeSession({ ...next, cacheBinding: data.cacheBinding });
+        setSession(next);
+        setDevices((prev) => prev.map(d => d.current ? { ...d, name: next.deviceName, lastSeen: "This session" } : d));
+        const land = landingWorkspace(next);
+        setCurrentWorkspaceId(land);
+        const lastThread = readThreadForWorkspace(land);
+        if (lastThread) setCurrentThreadId(lastThread);
+        void refresh();
+      } catch {
+        if (!active) return;
+        clearSession();
+        setSession(null);
+        setPairError("Please sign in again to verify your session.");
+      } finally {
+        if (active) setReady(true);
+      }
     }
-    void refresh();
-    setReady(true);
+    void boot();
+    // A sign-in or sign-out in another tab invalidates this tab's in-memory UI.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === CACHE_OWNER || event.key === null) window.location.reload();
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => { active = false; window.removeEventListener("storage", handleStorage); };
   }, [refresh]);
 
   const visibleWorkspaces = useMemo(() => {
@@ -389,13 +424,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           homeDepartment?: DepartmentId;
           inviteCode?: string;
           testerLabel?: string;
+          cacheBinding?: string;
         };
-        if (!res.ok) {
+        if (!res.ok || !data.cacheBinding) {
           setPairError(data.error || "Pairing failed.");
           return false;
         }
         const next = asSession({ ...data, deviceName: data.deviceName || input.device || "This browser", method: data.method || input.method });
-        writeSession(next);
+        writeSession({ ...next, cacheBinding: data.cacheBinding });
+        setThreads([]); setCurrentThreadId(null); setHandoffs([]); setDepartments(cloneDepartments()); setFolders([]);
         setSession(next);
         setDevices((prev) =>
           prev.map((d) => (d.current ? { ...d, name: next.deviceName, lastSeen: "This session" } : d)),
@@ -403,21 +440,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const land = next.enterprise ? ENTERPRISE : next.homeDepartment || NORTH_DESK;
         setCurrentWorkspaceId(land);
         writeWorkspace(land);
+        void refresh();
         return true;
       } catch {
         setPairError("Can’t reach Hatch. Join the office network or the firm VPN, then retry.");
         return false;
       }
     },
-    [],
+    [refresh],
   );
 
   const signOut = useCallback(() => {
+    setReady(false);
     clearSession();
     setSession(null);
+    setThreads([]); setCurrentThreadId(null); setHandoffs([]); setDepartments(cloneDepartments()); setFolders([]); setLastSources(null); setLastUsedLibrary(null); setArtifactOpen(false); setActiveArtifactId(null);
     setPairError("");
     setToast("");
-    void fetch("/api/auth/pair", { method: "DELETE" }).catch(() => undefined);
+    void fetch("/api/auth/pair", { method: "DELETE", signal: AbortSignal.timeout(5000) }).catch(() => undefined).finally(() => window.location.replace("/signin"));
   }, []);
 
   const ask = useCallback(
@@ -791,7 +831,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const departmentsNext = [...session.departments, id];
       const next = { ...session, departments: departmentsNext, rooms: departmentsNext };
       setSession(next);
-      writeSession(next);
+      writeSession({ ...next, cacheBinding: browserCacheOwner() });
     }
     setWorkspace(id);
     setToast("Empty department created. Chat, Files, and Library start empty.");

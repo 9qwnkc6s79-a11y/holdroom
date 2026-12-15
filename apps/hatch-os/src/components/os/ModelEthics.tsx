@@ -9,11 +9,6 @@ export function ModelEthics({ scope, agentId }: { scope: string; agentId?: strin
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const key = agentId ? `hatch-ethics-${agentId}` : "hatch-ethics";
-    const cached = localStorage.getItem(key);
-    if (cached) {
-      try { setProfile(JSON.parse(cached) as EthicsProfile); } catch { /* ignore a bad cache */ }
-    }
     const url = agentId ? `/api/ethics?agentId=${encodeURIComponent(agentId)}` : "/api/ethics";
     void fetch(url, { cache: "no-store" })
       .then((res) => res.json())
@@ -46,8 +41,6 @@ export function ModelEthics({ scope, agentId }: { scope: string; agentId?: strin
       return;
     }
     setProfile(data.profile);
-    const key = agentId ? `hatch-ethics-${agentId}` : "hatch-ethics";
-    localStorage.setItem(key, JSON.stringify(data.profile));
     setNote(reset ? "Restored defaults." : "Saved.");
   }
 

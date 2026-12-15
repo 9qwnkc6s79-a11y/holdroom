@@ -11,6 +11,7 @@ export interface Session {
   inviteCode: string;
   testerLabel: string;
   token?: string;
+  cacheBinding?: string;
 }
 
 export interface Agent {
@@ -173,6 +174,7 @@ export interface PairResponse {
   inviteCode?: string;
   testerLabel?: string;
   token?: string;
+  cacheBinding?: string;
 }
 
 export interface LibraryPassage {

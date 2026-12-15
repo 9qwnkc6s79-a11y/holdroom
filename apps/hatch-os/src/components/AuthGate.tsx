@@ -25,5 +25,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     return <p className="boot-note">Opening Hatch OS…</p>;
   }
 
+  if (!session && !OPEN.has(pathname)) return <p className="boot-note">Opening sign-in…</p>;
   return <>{children}</>;
 }
