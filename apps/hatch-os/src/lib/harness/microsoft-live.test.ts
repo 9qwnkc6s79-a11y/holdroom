@@ -21,7 +21,8 @@ test("Outlook uses the date range, maps events and distinguishes incomplete data
   const mock = t.mock.method(globalThis, "fetch", async (raw: string) => {
     const url = new URL(raw);
     assert.equal(url.pathname, "/v1.0/me/calendar/calendarView");
-    assert.match(url.searchParams.get("startDateTime") || "", /^2026-12-16T00:00:00/);
+    assert.equal(url.searchParams.get("startDateTime"),"2026-12-16T06:00:00.000Z");
+    assert.equal(url.searchParams.get("endDateTime"),"2026-12-17T06:00:00.000Z");
     return Response.json({ value: [{ id: "ev", subject: "Fixture", start: { dateTime: "2026-12-16T16:00:00" } }], "@odata.nextLink": "next" });
   });
   const found = await graphCalendarSearch("fixture", "", { from: "2026-12-16", to: "2026-12-16" });

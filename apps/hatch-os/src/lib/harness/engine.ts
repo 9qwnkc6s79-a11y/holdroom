@@ -1,3 +1,4 @@
+import {calendarHitInRange} from "./calendar-window.ts";
 import type { RecentMetadataRequest, RecentMetadataResult } from "./recent-metadata.ts";
 import { resolveTimeZone, todayIsoInZone } from "./user-context.ts";
 import { calculate, isCalculatorRequest, renderCalculatorResults } from "./calculator.ts";
@@ -59,6 +60,8 @@ export interface Hit {
   title: string;
   ref?: string;
   date?: string;
+  /** Local calendar end (all-day dates are exclusive). */
+  endDate?: string;
   snippet?: string;
   /** Full body when the source already returned it (deep search). */
   body?: string;
@@ -782,7 +785,7 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
         }
         if (step.source === "calendar") {
           const range = state.intent.dateRange;
-          const inRange = range ? res.hits.filter((hit) => !hit.date || (hit.date.slice(0, 10) >= range.from && hit.date.slice(0, 10) <= range.to)) : res.hits;
+          const inRange = range ? res.hits.filter((hit) => calendarHitInRange(hit.date,hit.endDate,range)) : res.hits;
           settleActivity(state.activity, "done", inRange.length);
           addEvidence(state, {
             id: "calendar",

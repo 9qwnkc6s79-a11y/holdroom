@@ -1,6 +1,7 @@
 import { saveRecord } from "@/lib/beta-store";
 import { advanceLiveTurn, type LiveTurnState } from "@/lib/chat-live";
 import { advanceHarnessTurn, type HarnessLiveState } from "@/lib/harness/live";
+import { verifyLegacyTurn } from "@/lib/legacy-turn-state";
 import { requireSession } from "@/lib/session-auth";
 
 export const dynamic = "force-dynamic";
@@ -13,15 +14,18 @@ export async function POST(req: Request) {
   if (!body?.state || (body.state.version !== 1 && body.state.version !== 2) || !body.state.threadId) {
     return Response.json({ error: "Missing the model job." }, { status: 400 });
   }
-  // Harness state is signed with the scope inside; it must belong to this session.
-  if (body.state.version === 2 && body.state.testerCode !== auth.session.scope) {
+  // Both continuation formats carry the authenticated scope inside their signature.
+  if (body.state.testerCode !== auth.session.scope) {
     return Response.json({ error: "That model job belongs to another session." }, { status: 403 });
+  }
+  if (body.state.version === 1 && !verifyLegacyTurn(body.state,auth.session.scope)) {
+    return Response.json({ error: "This reply expired. Please send your message again." }, { status: 403 });
   }
   try {
     const result =
       body.state.version === 2
         ? await advanceHarnessTurn(body.state)
-        : await advanceLiveTurn({ ...body.state, testerCode: auth.session.scope });
+        : await advanceLiveTurn(body.state);
     if (result.phase === "done" && body.state.startedAt) {
       void saveRecord(`events/${new Date().toISOString().slice(0, 10)}`, `${Date.now()}-lat`, {
         kind: result.error ? "error" : "latency",

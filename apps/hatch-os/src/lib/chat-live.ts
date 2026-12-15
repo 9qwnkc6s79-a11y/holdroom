@@ -1,3 +1,4 @@
+import { sealLegacyTurn, verifyLegacyTurn } from "./legacy-turn-state.ts";
 import { toolNeedsApproval } from "./action-cards.ts";
 import { wantsAgentTurn } from "./agent-intent.ts";
 import { connectorToolNeedsApproval, listConnectors, runConnectorTool } from "./connectors.ts";
@@ -32,6 +33,7 @@ const MAX_MODEL_TURNS = 6;
 
 export interface LiveTurnState {
   version: 1;
+  sig?: string;
   threadId: string;
   messageId: string;
   query: string;
@@ -180,23 +182,31 @@ export async function startLiveTurn(input: LiveTurnInput): Promise<LiveTurnResul
     tools,
     sources,
     turnsLeft: MAX_MODEL_TURNS,
-    testerCode: input.testerCode,
+    testerCode: scope,
     startedAt: input.startedAt || Date.now(),
     temperature: ethics.temperature,
     connectorKinds: connected.map((item) => item.kind),
   };
-  return advanceLiveTurn(state);
+  return advanceLiveTurnInternal(state);
 }
 
 function pack(result: LiveTurnResult): LiveTurnResult {
-  if (result.state) result.state = withoutImagePayload(result.state);
+  if (result.state) result.state = sealLegacyTurn(withoutImagePayload(result.state));
   return result;
 }
 
 export async function advanceLiveTurn(state: LiveTurnState): Promise<LiveTurnResult> {
-  if (state.testerCode && state.threadId) {
-    await ensureThreadScoped(state.testerCode, state.threadId);
-  }
+  if (!verifyLegacyTurn(state)) return {phase:"done",threadId:state?.threadId||"",text:"This reply expired. Please send your message again.",error:true};
+  return advanceLiveTurnInternal(state);
+}
+
+async function advanceLiveTurnInternal(state: LiveTurnState): Promise<LiveTurnResult> {
+  const thread=state.testerCode&&state.threadId ? await ensureThreadScoped(state.testerCode,state.threadId) : null;
+  if(!thread)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available. Send your message again.",error:true};
+  const saved=(record:typeof thread)=>record.messages.find(message=>message.id===state.messageId&&message.role==="assistant"&&message.done);
+  const completed=(message:NonNullable<ReturnType<typeof saved>>):LiveTurnResult=>({phase:"done",threadId:state.threadId,messageId:message.id,text:message.text,tools:message.tools,sources:message.sources,approval:message.approval});
+  const prior=saved(thread);
+  if(prior)return completed(prior);
   if (state.job) {
     const endpoint = endpointFor(state.job.lane, state.job.endpointId);
     if (!endpoint) return finishError(state, "That model endpoint is not configured.");
@@ -212,6 +222,10 @@ export async function advanceLiveTurn(state: LiveTurnState): Promise<LiveTurnRes
       }
       return pack({ phase: "wait", state, note, threadId: state.threadId, messageId: state.messageId });
     }
+    const fresh=await getThreadScoped(state.testerCode!,state.threadId);
+    if(!fresh)return {phase:"done",threadId:state.threadId,text:"This conversation is no longer available.",error:true};
+    const final=saved(fresh);
+    if(final)return completed(final);
     state.job = undefined;
     state.turnsLeft -= 1;
     if (job.failed) {

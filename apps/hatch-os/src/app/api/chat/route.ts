@@ -5,6 +5,7 @@ import { demoModeEnabled } from "@/lib/demo";
 import { loadEthics } from "@/lib/ethics";
 import { harnessHandles, startHarnessTurn } from "@/lib/harness/live";
 import { maybeProposeRoutine } from "@/lib/routines/chat-turn";
+import { migrateWorkspaceId } from "@/lib/departments";
 import { requireSession } from "@/lib/session-auth";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,9 @@ export async function POST(req: Request) {
   }
 
   const testerCode = auth.session.scope;
+  const accessibleDepartments = auth.session.departments.map(migrateWorkspaceId);
+  const requestedDefault = body?.defaultDepartmentId ? migrateWorkspaceId(body.defaultDepartmentId) : undefined;
+  const defaultDepartmentId = requestedDefault && accessibleDepartments.includes(requestedDefault) ? requestedDefault : auth.session.homeDepartment;
   const ethics = await loadEthics(testerCode, body?.agentId);
   const ethicsHeaders = {
     "x-hatch-model": ethics.model,
@@ -85,7 +89,7 @@ export async function POST(req: Request) {
           attachments: body?.attachments,
           agent: body?.agent,
           agentId: body?.agentId,
-          actor: body?.actor,
+          actor: auth.session.label || auth.session.role,
           replyTo: body?.replyTo,
           testerCode,
           startedAt: Date.now(),
@@ -98,13 +102,13 @@ export async function POST(req: Request) {
         departmentId: body?.departmentId,
         roomId: body?.roomId,
         threadId: body?.threadId,
-        accessibleDepartments: body?.accessibleDepartments,
-        enterprise: body?.enterprise,
+        accessibleDepartments,
+        enterprise: auth.session.enterprise,
         attachments: body?.attachments,
         agent: body?.agent,
         agentId: body?.agentId,
-        actor: body?.actor,
-        defaultDepartmentId: body?.defaultDepartmentId,
+        actor: auth.session.label || auth.session.role,
+        defaultDepartmentId,
         replyTo: body?.replyTo,
         testerCode,
         startedAt: Date.now(),
@@ -138,15 +142,15 @@ export async function POST(req: Request) {
             departmentId: body?.departmentId,
             roomId: body?.roomId,
             threadId: body?.threadId,
-            accessibleDepartments: body?.accessibleDepartments,
-            enterprise: body?.enterprise,
+            accessibleDepartments,
+            enterprise: auth.session.enterprise,
             attachments: body?.attachments,
             agent: body?.agent,
             agentId: body?.agentId,
-            actor: body?.actor,
+            actor: auth.session.label || auth.session.role,
             failFast: body?.failFast !== false,
-            approvals: body?.approvals || "wait",
-            defaultDepartmentId: body?.defaultDepartmentId,
+            approvals: "wait",
+            defaultDepartmentId,
             replyTo: body?.replyTo,
             testerCode,
             sampleMode: Boolean(auth.session.appReview),

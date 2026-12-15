@@ -43,9 +43,9 @@ export async function POST(req: Request) {
     threadId,
     messageId: body.messageId,
     decision: body.decision,
-    actor: body.actor,
-    accessibleDepartments: body.accessibleDepartments,
-    enterprise: body.enterprise,
+    actor: auth.session.label || auth.session.role,
+    accessibleDepartments: auth.session.departments,
+    enterprise: auth.session.enterprise,
     testerCode: auth.session.scope,
     edits: body.edits && typeof body.edits === "object" ? body.edits : null,
   });
