@@ -71,10 +71,12 @@ test("memory settings add and forget a stored fact after reload",async({page})=>
   await expect(input).toBeVisible();
   await input.fill(fact);
   await page.getByRole("button",{name:"Remember",exact:true}).click();
-  await expect(page.getByText(fact,{exact:true})).toBeVisible();
+  await expect(page.getByText("Saved to memory.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:`Forget ${fact}`})).toBeVisible();
   await page.reload();
   await expect(page.getByText(fact,{exact:true})).toBeVisible();
   await page.getByRole("button",{name:`Forget ${fact}`}).click();
+  await expect(page.getByText("Removed from memory.",{exact:true})).toBeVisible();
   await expect(page.getByText(fact,{exact:true})).toHaveCount(0);
   await page.reload();
   await expect(page.getByLabel("Add something to remember")).toBeVisible();

@@ -60,6 +60,8 @@ export interface Hit {
   title: string;
   ref?: string;
   date?: string;
+  /** Full provider-reported received/modified timestamp, when available. */
+  timestamp?: string;
   /** Local calendar end (all-day dates are exclusive). */
   endDate?: string;
   snippet?: string;
@@ -683,6 +685,36 @@ export async function advance(state: HarnessState, deps: AdvanceDeps): Promise<A
     state.phase = "done";
     pushActivity(state.activity, { kind: "done", label: result.ok ? "Checked source metadata" : "Connector error", status: "done" });
     return { kind: "done", text: state.answer };
+  }
+  if (state.phase === "gather" && state.intent.mailExistence) {
+    // Search the named mailbox with the strict terms only; broad OR results
+    // would not establish that the requested topic actually exists.
+    const candidates = [...new Set([state.intent.queries.find(q => !/\bOR\b/i.test(q)), state.intent.terms.join(" ")].filter((q): q is string => Boolean(q)))].slice(0, 2);
+    const queries = state.intent.timeFilter ? candidates.map(q => `${q} ${state.intent.timeFilter}`) : candidates;
+    let result: SearchResult = { ok: true, hits: [] };
+    for (const query of queries) {
+      state.searched.push(`mail: ${query}`);
+      pushActivity(state.activity, {kind:"searching",label:"Checking Gmail for matching threads",source:"gmail"});
+      try { result = await deps.tools.search("mail", query, {timeFilter:undefined}); }
+      catch { result = {ok:false,hits:[],error:"Could not complete the request"}; }
+      settleActivity(state.activity,result.ok ? "done":"failed",result.hits.length);
+      if (!result.ok || result.note || result.hits.length) break;
+    }
+    if (result.hits.length) {
+      const dates = result.hits.map(hit => hit.timestamp || hit.date || "").filter(date => Number.isFinite(Date.parse(date))).sort((a,b)=>Date.parse(b)-Date.parse(a));
+      const latest = dates[0];
+      const tz = resolveTimeZone(process.env.HATCH_TIME_ZONE);
+      const date = latest && (latest.length === 10 ? latest : new Intl.DateTimeFormat("en-US",{timeZone:tz,dateStyle:"medium"}).format(new Date(latest)));
+      state.answer = state.intent.mailExistence.latestDate
+        ? result.note || !result.ok || !date ? "A matching email exists, but I couldn't verify the latest date." : `Yes. Latest matching thread I checked: ${date}.`
+        : "Yes, I found matching email in Gmail.";
+    } else if (!result.ok || result.note) {
+      state.answer = formatSourceErrors([{source:"mail",message:result.error||result.note||"Search failed",needsReconnect:result.needsReconnect,timedOut:result.timedOut}],["google"]);
+    } else state.answer = "I didn't find a matching email in Gmail using those search terms.";
+    state.usedTools = true;
+    state.phase = "done";
+    pushActivity(state.activity,{kind:"done",label:"Checked matching email metadata",status:"done"});
+    return {kind:"done",text:state.answer};
   }
   if (state.phase === "gather" && calculatorOnly(state)) {
     const rawExpression = state.query.trim().replace(/\?$/, "").trim();

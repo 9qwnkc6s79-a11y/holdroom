@@ -14,9 +14,9 @@ import { AGENT_COLORS, FIRM_MODEL, type HatchAgent } from "@/lib/agents";
 import { FINANCE, HQ_OPS, LEGAL, NORTH_DESK, SOUTH_DESK, workspaceLabel } from "@/lib/departments";
 import { ACCEPT_ATTR, kindFromFilename } from "@/lib/files";
 import { browserImageDataUrl } from "@/lib/image-client";
-import { chatProgress, visibleChatSources, webComposerControls } from "@/lib/chat-presentation";
+import { chatProgress, elapsedChatProgress, visibleChatSources, webComposerControls } from "@/lib/chat-presentation";
 import { forStorage, isRasterImage } from "@/lib/images";
-import { dropPending, readPending, upsertPending, waitCopy, type PendingJob } from "@/lib/pending";
+import { dropPending, readPending, upsertPending, type PendingJob } from "@/lib/pending";
 import { browserCacheOwner, isCurrentBrowserCache } from "@/lib/client-session-cache";
 import { mergeThreads, readTranscripts, richerThread, writeTranscripts } from "@/lib/transcripts";
 import { RoutineProposalCard, type RoutineEdits } from "@/components/os/RoutineProposalCard";
@@ -570,7 +570,7 @@ export function Messenger() {
     let delay = 2000;
     let cancelAttempts=0;
     let activeNote = initialStatus;
-    let warming = /warming up/i.test(activeNote);
+
     const paint = (patch: Partial<ChatMessage>) => {
       mapMessages(job.agentId, job.departmentId as ChatThread["departmentId"], (current) =>
         current.map((item) => (item.id === job.assistantId ? { ...item, ...patch } : item)),
@@ -579,11 +579,7 @@ export function Messenger() {
     setStatusNote(activeNote);
     const timer = window.setInterval(() => {
       if(stopRequests.current.has(job.assistantId)){setStatusNote("Stopping the firm model…");}
-      else if (warming) {
-        setStatusNote(waitCopy(job.startedAt, false, true));
-      } else if (activeNote && activeNote !== "Thinking…") {
-        setStatusNote(activeNote);
-      }
+      else setStatusNote(elapsedChatProgress(activeNote, job.startedAt));
     }, 1000);
     try {
       while (isCurrentBrowserCache(cacheOwner)) {
@@ -601,6 +597,8 @@ export function Messenger() {
             paint({done:true,failed:true,text:"Stopping could not be confirmed. Reload to retry stopping this job."});
             break;
           }
+          activeNote = "Connection interrupted. Retrying…";
+          setStatusNote(elapsedChatProgress(activeNote, job.startedAt));
           await new Promise((resolve) => setTimeout(resolve, delay));
           delay = Math.min(delay * 2, 15000);
           continue;
@@ -616,6 +614,8 @@ export function Messenger() {
             paint({done:true,failed:true,text:"Stopping could not be confirmed. Reload to retry stopping this job."});
             break;
           }
+          activeNote = "Hatch couldn’t check this reply. Retrying…";
+          setStatusNote(elapsedChatProgress(activeNote, job.startedAt));
           await new Promise((resolve) => setTimeout(resolve, delay));
           delay = Math.min(delay * 2, 15000);
           continue;
@@ -635,11 +635,10 @@ export function Messenger() {
         if (payload.phase === "wait" && payload.state) {
           state = payload.state;
           activeNote = chatProgress(payload);
-          warming = /warming up/i.test(activeNote);
           const cancelling=stopRequests.current.has(job.assistantId);
           pendingTurnRef.current={...job,state,cancelRequested:cancelling};
           upsertPending(pendingTurnRef.current, cacheOwner);
-          setStatusNote(cancelling?"Stopping the firm model…":warming ? waitCopy(job.startedAt, false, true) : activeNote);
+          setStatusNote(cancelling?"Stopping the firm model…":elapsedChatProgress(activeNote, job.startedAt));
           if(!cancelling)await new Promise((resolve) => setTimeout(resolve, 2500));
           continue;
         }

@@ -327,6 +327,7 @@ async function gmailSearch(scope: string, query: string): Promise<SearchResult> 
           title: gmailHeader(first.payload, "Subject") || "(no subject)",
           ref: googleMailRef(account,threadId),
           date: last.internalDate ? new Date(Number(last.internalDate)).toISOString().slice(0, 10) : undefined,
+          timestamp: last.internalDate ? new Date(Number(last.internalDate)).toISOString() : undefined,
           from: gmailHeader(last.payload, "From"),
           replyTo: replyTo || undefined,
           headers,

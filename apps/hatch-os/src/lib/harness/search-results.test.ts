@@ -83,3 +83,27 @@ test("a related mail thread is not converted into a false deterministic no-email
   state.evidence=[{id:"1",source:"mail",title:"Lease renewal",text:"We discussed the new agreement. No payment date was stated.",score:0.9}];
   assert.equal(noEmailAnswer(state),undefined);
 });
+
+test("explicit Gmail existence-only question uses actual connector metadata without opening content or invoking the model", async () => {
+  const state=initHarness({query:"Search Gmail for emails about the fictional Juniper site visit. Tell me only whether a matching email exists and the date of the latest matching thread. Do not include private details.",connected:["google"],todayIso:"2026-12-15"});
+  assert.deepEqual(state.intent.mailExistence,{latestDate:true});
+  const queries:string[]=[];
+  const result=await advance(state,{tools:{
+    search:async(source,q)=>{assert.equal(source,"mail");queries.push(q);return {ok:true,hits:[{title:"Private fictional title",timestamp:"2026-12-10T18:00:00Z"},{title:"Another private fictional title",timestamp:"2026-12-11T18:00:00Z"}]};},
+    read:async()=>{throw Error("should not open the email");},
+  },runNamed:async()=>{throw Error("should not invoke model tools");}});
+  assert.equal(result.kind,"done");
+  if(result.kind==="done"){assert.match(result.text,/Yes.*Dec 11/);assert.doesNotMatch(result.text,/private fictional title/i);}
+  assert.equal(queries.length,1);
+  assert.doesNotMatch(queries[0],/\bOR\b|private details/i);
+  assert.equal(state.evidence.length,0);
+});
+
+test("a metadata-only search outage is never rendered as no matching email", async()=>{
+  const state=initHarness({query:"Find emails in Gmail about the fictional Juniper visit. Tell me only whether you found matching emails; do not include subjects.",connected:["google"]});
+  assert.deepEqual(state.intent.mailExistence,{latestDate:false});
+  const result=await advance(state,{tools:{search:async()=>({ok:false,hits:[],timedOut:true}),read:async()=>{throw Error("no deep read");}},runNamed:async()=>{throw Error("no model");}});
+  assert.equal(result.kind,"done");
+  if(result.kind==="done"){assert.match(result.text,/Unable to reach Gmail/);assert.doesNotMatch(result.text,/didn't find/);}
+  assert.equal(analyzeIntent("Using Gmail, what is the quoted total for Juniper? Give me only the amount.",{connected}).mailExistence,undefined);
+});

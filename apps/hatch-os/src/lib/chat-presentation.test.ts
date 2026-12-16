@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chatProgress, visibleChatSources, webComposerControls } from "./chat-presentation.ts";
+import { chatProgress, elapsedChatProgress, visibleChatSources, webComposerControls } from "./chat-presentation.ts";
 
 test("server status is shown even if note is absent; legacy and warming notes survive", () => {
   assert.equal(chatProgress({ status: "Reading sample budget" }), "Reading sample budget");
@@ -22,4 +22,12 @@ test("only cited, safe, deduplicated sources become web chips", () => {
   const unsafe = { ...good, url: "javascript:alert(1)" };
   assert.deepEqual(visibleChatSources("Read the [Sample budget](https://example.invalid/budget).", [good, other, unsafe, good]), [good]);
   assert.deepEqual(visibleChatSources("Nothing matching was found.", [good, other]), []);
+});
+
+test("model scheduling and retry status is visible even while the harness says thinking",()=>{
+  assert.equal(chatProgress({status:"Thinking…",note:"Waiting in the firm model queue…"}),"Waiting in the firm model queue…");
+  assert.equal(chatProgress({status:"Thinking…",note:"Waiting for available model capacity…"}),"Waiting for available model capacity…");
+  assert.equal(chatProgress({status:"Reading a source",note:"Thinking…"}),"Reading a source");
+  assert.equal(elapsedChatProgress("Reading a source",1000,9000),"Reading a source");
+  assert.equal(elapsedChatProgress("Waiting in the firm model queue…",1000,66000),"Waiting in the firm model queue… · 1:05");
 });

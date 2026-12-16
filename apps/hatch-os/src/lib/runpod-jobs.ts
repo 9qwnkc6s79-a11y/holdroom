@@ -194,13 +194,18 @@ export async function readRunpodJob(endpoint: LlmEndpoint, jobId: string): Promi
 }
 
 /** vLLM errors come back inside a COMPLETED job when RAW_OPENAI_OUTPUT is on. */
-export function outputErrorOf(output: unknown): string | undefined {
+export function outputErrorOf(output: unknown, depth = 0): string | undefined {
+  if (depth > 5) return undefined;
   const seen = Array.isArray(output) ? output : [output];
   for (const item of seen) {
     if (!item || typeof item !== "object") continue;
-    const rec = item as { error?: unknown; message?: unknown; object?: unknown };
+    const rec = item as { error?: unknown; message?: unknown; object?: unknown; output?: unknown };
     if (rec.error) return typeof rec.error === "string" ? rec.error : JSON.stringify(rec.error).slice(0, 400);
     if (rec.object === "error" && typeof rec.message === "string") return rec.message;
+    if (rec.output !== undefined) {
+      const nested = outputErrorOf(rec.output, depth + 1);
+      if (nested) return nested;
+    }
   }
   return undefined;
 }
