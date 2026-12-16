@@ -249,7 +249,7 @@ export function ChatComposer({
           </View>
         </View>
       ) : (
-        <View style={{ minHeight: 48, maxHeight: 132, borderRadius: 24, backgroundColor: colors.surfaceInput, borderWidth: 1, borderColor: colors.lineCard, paddingLeft: 6, paddingRight: 6, flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <View style={{ minHeight: 54, maxHeight: 132, borderRadius: 17, backgroundColor: colors.surfaceInput, borderWidth: 1, borderColor: colors.lineCard, paddingLeft: 6, paddingRight: 6, flexDirection: "row", alignItems: "center", gap: 4 }}>
           <Pressable accessibilityRole="button" accessibilityLabel="Attach a file" hitSlop={6} onPress={() => { void hapticLight(); setPickerError(""); setOpen(true); }} style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.surfaceButton }}>
             <IconPlus size={18} color={colors.fgSecondary} strokeWidth={1.8} />
           </Pressable>
@@ -276,7 +276,7 @@ export function ChatComposer({
                 void hapticMedium();
                 onSend();
               }}
-              style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.fg }}
+              style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.blueButton }}
             >
               <IconArrowUp size={16} color={colors.bg} strokeWidth={2} />
             </Pressable>

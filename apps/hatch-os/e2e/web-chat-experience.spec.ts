@@ -24,13 +24,18 @@ test("composer, live progress and citation chips reflect the actual chat state",
     ] } });
   });
   await page.locator("form.composer").getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Reading sample budget");
+  await expect(page.locator(".working-bar[role=status]")).toContainText("Reading sample budget");
+  const workingFold = page.locator(".working-bar[role=status]").locator('[data-fold="working"]');
+  await expect(workingFold).toBeVisible();
+  expect(await workingFold.evaluate(el=>getComputedStyle(el,"::before").animationName)).toBe("hatch-fold-working");
   await expect(page.locator(".bubble.agent").last()).toContainText("Sample budget");
   await expect(page.locator(".source-pills").getByRole("link", { name: /Sample budget/ })).toBeVisible();
   await expect(page.locator(".source-pills").getByRole("link", { name: /Unrelated furniture/ })).toHaveCount(0);
+  await expect(page.locator('.working-bar [data-fold="working"]')).toHaveCount(0);
 });
 
 test("Stop and retry status controls are clickable in the composer", async ({page})=>{
+  await page.emulateMedia({reducedMotion:"reduce"});
   await page.route("**/sw.js", route=>route.abort());
   await page.goto("/signin");
   await page.getByRole("button",{name:/Staff preview/}).click();
@@ -53,7 +58,17 @@ test("Stop and retry status controls are clickable in the composer", async ({pag
   await page.getByRole("button",{name:"Send",exact:true}).click();
   const stop=page.getByRole("button",{name:"Stop reply"});
   await expect(stop).toBeVisible();
+  const still=page.locator(".working-bar[role=status]").locator('[data-fold="working"]');
+  await expect(still).toBeVisible();
+  expect(await still.evaluate(el=>getComputedStyle(el,"::before").animationName)).toBe("none");
   expect(await stop.evaluate(el=>getComputedStyle(el).pointerEvents)).toBe("auto");
+  // The active job belongs to Hatch, not another assistant the user opens.
+  await page.setViewportSize({width:1365,height:900});
+  await page.getByRole("button",{name:/^Operations/}).click();
+  await expect(page.getByRole("textbox",{name:"Message Operations"})).toBeVisible();
+  await expect(page.locator(".working-bar [data-fold=working]")).toHaveCount(0);
+  await page.getByRole("button",{name:/^HatchPinned/}).click();
+  await expect(stop).toBeVisible();
   await stop.click();
   await expect(page.locator(".bubble.agent").last()).toContainText("Stopped.");
   expect(cancellations).toBe(1);

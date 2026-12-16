@@ -212,7 +212,7 @@ export default function ChatScreen() {
           ) : (
             messages.map((message) => (
               <View key={message.id} style={{ gap: 12 }}>
-                <MessageBubble message={message} onRetry={message.retryQuery ? () => submit(message.retryQuery || "") : undefined} />
+                <MessageBubble message={message} assistantName={agent ? agentLabel(agent) : "Hatch"} onRetry={message.retryQuery ? () => submit(message.retryQuery || "") : undefined} />
                 {message.approval ? (
                   <ApprovalCard
                     approval={message.approval}
@@ -270,7 +270,7 @@ export default function ChatScreen() {
         ) : null}
                 {activity ? (
           <View style={{ paddingHorizontal: 18, paddingTop: 6, paddingBottom: 2, flexDirection:"row",alignItems:"center",gap:8 }}>
-            <View style={{flex:1}}><StatusLine color={activity.color} text={activity.text} /></View>
+            <View style={{flex:1}}><StatusLine color={activity.color} text={activity.text} fold={phase === "needsApproval" || (messages.some(m=>m.approval?.status==="pending") && phase === "idle") ? "approval" : activity.text.startsWith("Stopping") ? "ready" : "working"} /></View>
             {phase==="thinking"&&agent?<PressableScale accessibilityRole="button" accessibilityLabel="Stop reply" disabled={activity.text.startsWith("Stopping")} onPress={()=>stopReply(agent.id)} style={{paddingHorizontal:10,paddingVertical:6,borderRadius:12,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.line}}><T style={{color:colors.fg,fontSize:13,fontWeight:"600"}}>{activity.text.startsWith("Stopping")?"Stopping…":"Stop"}</T></PressableScale>:null}
           </View>
         ) : null}

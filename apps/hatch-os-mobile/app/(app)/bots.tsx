@@ -71,12 +71,12 @@ export default function BotsScreen() {
   return (
     <Screen bottom={false}>
       <View style={{ paddingHorizontal: 16, paddingTop: 6, flexDirection: "row", alignItems: "center" }}>
-        <PressableScale accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push("/profile")} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
+        <PressableScale accessibilityRole="button" accessibilityLabel="Profile" onPress={() => router.push("/profile")} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
           <T style={[type.metaLabel, { color: colors.fgSecondary }]}>{initials(who)}</T>
         </PressableScale>
         <View style={{ flex: 1 }} />
-        <PressableScale accessibilityRole="button" accessibilityLabel="New assistant" onPress={() => { void hapticLight(); setCreating(true); }} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, alignItems: "center", justifyContent: "center" }}>
-          <IconPlus size={18} color={colors.fgSecondary} />
+        <PressableScale accessibilityRole="button" accessibilityLabel="New assistant" onPress={() => { void hapticLight(); setCreating(true); }} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: colors.blueButton, alignItems: "center", justifyContent: "center" }}>
+          <IconPlus size={22} color={colors.white} />
         </PressableScale>
       </View>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
@@ -86,7 +86,7 @@ export default function BotsScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search"
+            placeholder="Search assistants"
             placeholderTextColor={colors.muted}
             accessibilityLabel="Search assistants"
             style={{ flex: 1, color: colors.fg, fontSize: 16 }}
@@ -102,12 +102,14 @@ export default function BotsScreen() {
           {rows.map((row) => {
             const owned = threads.filter((thread) => thread.agentId === row.id && !thread.archived);
             const unread = owned.some((thread) => threadUnread(thread, seen));
+            const approval = owned.some(thread=>thread.messages.some(message=>message.approval?.status==="pending"));
             const working = phases[row.id] === "thinking" || phases[row.id] === "listening" || phases[row.id] === "speaking";
             return (
               <AssistantRow
                 key={row.id}
                 name={row.name}
-                preview={working ? "Working…" : row.preview}
+                preview={working ? "Working…" : approval ? "Needs your approval" : row.preview}
+                state={approval ? "approval" : working ? "working" : "ready"}
                 when={row.when}
                 pinned={row.pinned}
                 unread={unread}
@@ -118,7 +120,13 @@ export default function BotsScreen() {
               />
             );
           })}
-          {listPhase === "loading" ? <EmptyNote title="Loading assistants" body="Checking your firm’s host." /> : null}
+          {listPhase === "loading" ? <View accessibilityRole="progressbar" accessibilityLabel="Opening assistants" style={{ gap:16, padding:12 }}>
+            {[0,1,2,3].map(i=><View key={i} style={{ flexDirection:"row", gap:12, alignItems:"center" }}>
+              <View style={{ width:46, height:46, borderRadius:12, backgroundColor:colors.surfaceButton }} />
+              <View style={{ flex:1, gap:8 }}><View style={{ height:9, width:"56%", borderRadius:5, backgroundColor:colors.line }} /><View style={{ height:7, width:"78%", borderRadius:5, backgroundColor:colors.surfaceButton }} /></View>
+            </View>)}
+            <T style={[type.statusLine,{color:colors.muted}]}>Checking your firm’s host…</T>
+          </View> : null}
           {listPhase === "error" ? <EmptyNote title="Couldn’t load assistants" body={hostError} /> : null}
           {listPhase === "empty" ? <EmptyNote title="No bots yet" body="When your firm’s host has assistants, they show up here." /> : null}
           {listPhase === "nomatch" ? <EmptyNote title="No matches" body="Nothing in your assistants matches that search." /> : null}

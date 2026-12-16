@@ -3,6 +3,7 @@ import { Image, Linking, Modal, Pressable, View } from "react-native";
 import { getAuthToken } from "@/api/client";
 import type { ChatAttachment, ChatMessage, Source } from "@/api/types";
 import { T } from "@/components/chrome";
+import { ShapeAvatar } from "@/components/ShapeAvatar";
 import { citedSources } from "@/lib/cited";
 import { isWaitStatus } from "@/lib/derive";
 import { remoteImageUrl, savedImageUri } from "@/lib/photos";
@@ -73,7 +74,7 @@ function LinkedText({ text, color }: { text: string; color: string }) {
   );
 }
 
-export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRetry?: () => void }) {
+export function MessageBubble({ message, onRetry, assistantName = "Hatch" }: { message: ChatMessage; onRetry?: () => void; assistantName?: string }) {
   const user = message.role === "user";
   const text = isWaitStatus(message.text) ? "" : message.text;
   const images = (message.attachments || []).filter((file) => file.kind === "Image");
@@ -84,6 +85,7 @@ export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRe
   if (!text && !images.length && !others.length && !message.failed) return null;
   return (
     <View style={{ gap: 8, alignItems: user ? "flex-end" : "flex-start" }}>
+      {!user && text ? <View style={{ flexDirection:"row", alignItems:"center", gap:7 }}><ShapeAvatar name={assistantName} size={24}/><T style={[type.metaLabel,{color:colors.fg,fontWeight:"600"}]}>{assistantName}</T></View> : null}
       {images.map((file) => (
         <Picture key={file.fileId || file.name} file={file} />
       ))}
@@ -91,11 +93,11 @@ export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRe
         <View
           style={{
             alignSelf: user ? "flex-end" : "flex-start",
-            maxWidth: "85%",
-            backgroundColor: user ? colors.blueButton : colors.assistantBubble,
-            borderRadius: 20,
-            paddingVertical: 11,
-            paddingHorizontal: 14,
+            maxWidth: user ? "85%" : "100%",
+            backgroundColor: user ? colors.blueButton : "transparent",
+            borderRadius: user ? 18 : 0,
+            paddingVertical: user ? 11 : 5,
+            paddingHorizontal: user ? 14 : 0,
           }}
         >
           {user ? <T style={[type.body, { color: colors.white }]}>{text}</T> : <LinkedText text={text} color={colors.fg} />}
@@ -115,13 +117,13 @@ export function MessageBubble({ message, onRetry }: { message: ChatMessage; onRe
               accessibilityLabel={`${src.room}: ${src.file}`}
               onPress={() => void Linking.openURL(src.url)}
               style={{
-                borderRadius: 999,
+                borderRadius: 9,
                 borderWidth: 1,
                 borderColor: colors.line,
                 backgroundColor: colors.surface,
                 paddingHorizontal: 10,
-                paddingVertical: 5,
-                maxWidth: 260,
+                paddingVertical: 8,
+                maxWidth: 300,
               }}
             >
               <T numberOfLines={1} style={[type.metaLabel, { color: colors.fgSecondary }]}>

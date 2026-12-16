@@ -5,7 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Speech from "expo-speech";
 import { transcribeClip } from "@/api/client";
 import { PressableScale } from "@/components/PressableScale";
-import { PresenceSphere } from "@/components/PresenceSphere";
+import { FoldGlyph } from "@/components/FoldGlyph";
 import { Screen, StatusLine, T } from "@/components/chrome";
 import { IconLock, IconMic } from "@/components/icons";
 import { oneParam } from "@/lib/derive";
@@ -29,7 +29,6 @@ export default function VoiceScreen() {
   const threadId = oneParam(params.thread);
   const agent = (requested ? resolveAgent(requested) : undefined) || resolveAgent("general");
   const [transcript, setTranscript] = useState("");
-  const [level, setLevel] = useState(0);
   const [phase, setPhase] = useState<SphereState>(voice ? "listening" : "idle");
   const [hint, setHint] = useState(voice ? "Hatch is listening." : "Voice mode is off. Turn it on in Settings.");
   const [muted, setMuted] = useState(false);
@@ -49,13 +48,11 @@ export default function VoiceScreen() {
     let cancelled = false;
     void (async () => {
       const started = await startListening({
+        onLevel: () => {},
         onText: (value) => {
           if (cancelled) return;
           text.current = value;
           setTranscript(value);
-        },
-        onLevel: (value) => {
-          if (!cancelled) setLevel(value);
         },
       });
       if (cancelled) {
@@ -98,11 +95,11 @@ export default function VoiceScreen() {
     setPhase("listening");
     setHint("Hatch is listening.");
     const started = await startListening({
+      onLevel: () => {},
       onText: (value) => {
         text.current = value;
         setTranscript(value);
       },
-      onLevel: setLevel,
     });
     if ("error" in started) {
       setHint(started.error);
@@ -188,7 +185,7 @@ export default function VoiceScreen() {
         </View>
       </View>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 }}>
-        <PresenceSphere preset="voice" state={muted ? "idle" : phase} audioLevel={muted ? 0 : level} />
+        <FoldGlyph size={112} state={muted || phase === "idle" ? "ready" : phase === "needsApproval" ? "approval" : "working"} />
         <View style={{ height: 22 }} />
         <StatusLine color={colors.blueSky} text={hint} centered />
         <View style={{ marginTop: 22, maxWidth: 324, flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>

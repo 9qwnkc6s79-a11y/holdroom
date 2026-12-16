@@ -79,7 +79,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
   function applyTheme(value: string) {
     document.documentElement.dataset.theme = "light";
     document.documentElement.style.colorScheme = "light";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#FBFBFD");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#FCFBF8");
     localStorage.setItem("hatch-theme", value);
     setTheme(value);
   }

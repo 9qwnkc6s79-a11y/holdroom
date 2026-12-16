@@ -1,0 +1,35 @@
+import { expect, test } from "@playwright/test";
+
+test("Quiet Workspace keeps familiar mobile and wide chat controls in safe bounds", async ({page}) => {
+  await page.route("**/sw.js", route => route.abort());
+  await page.goto("/signin");
+  await page.getByRole("button",{name:/Staff preview/}).click();
+  await page.waitForURL(/\/chat/);
+  const got=page.getByRole("button",{name:"Got it"});
+  if(await got.isVisible().catch(()=>false)) await got.click();
+  await expect(page.getByRole("heading",{name:"Assistants"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"New assistant"})).toBeVisible();
+  await expect(page.getByRole("textbox",{name:"Search assistants"})).toBeVisible();
+  const hatch=page.getByRole("button",{name:/^Hatch/}).first();
+  await expect(hatch.locator('[data-fold="ready"]')).toBeVisible();
+  await page.screenshot({path:"/tmp/hatch-quiet-roster.png"});
+  await hatch.click();
+  const compose=page.getByRole("textbox",{name:"Message Hatch",exact:true});
+  await expect(compose).toBeVisible();
+  await page.route(/\/api\/chat\/?$/,route => route.fulfill({json:{phase:"done",text:"I found the fictional meeting agenda.\n\n**What to cover**\n\n- Confirm the project scope\n- Review the requested changes\n- Agree on the next steps\n\n[Meeting agenda](https://example.invalid/agenda)",sources:[{file:"Meeting agenda",room:"Google Drive",url:"https://example.invalid/agenda",snippet:"Synthetic agenda."}]}}));
+  await compose.fill("Can you brief me before my client meeting?");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(page.locator(".bubble.agent").last()).toContainText("What to cover");
+  await expect(page.getByRole("link",{name:/Meeting agenda/}).last()).toBeVisible();
+  await expect(page.getByRole("button",{name:"Back",exact:true})).toBeVisible();
+  const viewport=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:window.innerWidth}));
+  expect(viewport.scroll).toBeLessThanOrEqual(viewport.width);
+  await page.screenshot({path:"/tmp/hatch-quiet-chat.png"});
+  await page.setViewportSize({width:1365,height:900});
+  await expect(page.getByRole("region",{name:"Assistants"})).toBeVisible();
+  await expect(page.getByRole("textbox",{name:"Message Hatch"})).toBeVisible();
+  await page.getByRole("button",{name:"Hatch",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Details",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Knowledge",exact:true})).toBeVisible();
+  await page.screenshot({path:"/tmp/hatch-quiet-desktop.png"});
+});

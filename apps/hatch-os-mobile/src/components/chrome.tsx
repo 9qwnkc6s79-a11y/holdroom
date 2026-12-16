@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, type } from "@/theme/presenceTokens";
 import { IconBack, IconSearch } from "./icons";
 import { PressableScale } from "./PressableScale";
+import { FoldGlyph, type FoldState } from "./FoldGlyph";
 
 /** iOS leaves fontFamily unset so the system font is SF Pro. Web falls through to Inter on this machine. */
 export const uiFont =
@@ -37,7 +38,7 @@ export function Screen({
   );
 }
 
-export function StatusLine({ color, text, centered = false }: { color: string; text: string; centered?: boolean }) {
+export function StatusLine({ color, text, centered = false, fold }: { color: string; text: string; centered?: boolean; fold?: FoldState }) {
   const opacity = useSharedValue(1);
   const previous = useRef(text);
   useEffect(() => {
@@ -49,7 +50,7 @@ export function StatusLine({ color, text, centered = false }: { color: string; t
   const animated = useAnimatedStyle(() => ({ opacity: opacity.value }));
   return (
     <Animated.View style={[{ flexDirection: "row", alignItems: "center", gap: 7 }, centered ? { justifyContent: "center" } : null, animated]}>
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
+      {fold ? <FoldGlyph state={fold} size={28} /> : <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />}
       <T style={[type.statusLine, { color: colors.muted, flexShrink: 1 }]} maxFontSizeMultiplier={1.25}>
         {text}
       </T>

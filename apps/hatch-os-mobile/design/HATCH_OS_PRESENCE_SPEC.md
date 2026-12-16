@@ -1,3 +1,5 @@
+> **Superseded by [Quiet Workspace and Fold](QUIET_WORKSPACE.md).** The warm light messenger and Fold identity are the current approved design. The original notes below are historical.
+
 # Hatch OS Mobile — superseded by the light messenger
 
 Presence v4 dark-only (`#09090B`, graphite bubbles, blue `#406AD6`) is replaced by the approved light messenger: canvas `#FBFBFD`, assistant bubbles `#F0F0F0`, user bubbles violet `#6B4FD8`. Do not build the blue colorway. The notes below are historical.

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useHatch } from "@/components/AppProvider";
 import { MarkdownPreview } from "@/components/MarkdownPreview";
 import { BlobAvatar, InitialAvatar } from "@/components/os/Avatar";
+import { FoldGlyph } from "@/components/os/FoldGlyph";
 import { IconPicker } from "@/components/os/IconPicker";
 import { IconArrowUp, IconCamera, IconChevronDown, IconChevronLeft, IconFile, IconImage, IconLock, IconMail, IconMonitor, IconPlus, IconScan, IconSearch, IconSettings, IconX } from "@/components/os/Icons";
 import { ModelEthics } from "@/components/os/ModelEthics";
@@ -146,6 +147,7 @@ export function Messenger() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  const [activeTurnAgent, setActiveTurnAgent] = useState<string | null>(null);
   const pendingTurnRef = useRef<PendingJob | null>(null);
   const [pendingAgent,setPendingAgent] = useState<string|null>(null);
   const [stopping,setStopping] = useState(false);
@@ -169,7 +171,7 @@ export function Messenger() {
   const [draft, setDraft] = useState("");
   const [chips, setChips] = useState<DraftChip[]>([]);
   const [palette, setPalette] = useState(false);
-  const [listSearch, setListSearch] = useState(false);
+  const [listSearch, setListSearch] = useState(true);
   const [showHidden, setShowHidden] = useState(false);
   const [booting, setBooting] = useState(true);
   const [agentLoadError, setAgentLoadError] = useState(false);
@@ -417,7 +419,9 @@ export function Messenger() {
 
   function agentRow(item: HatchAgent) {
     const thread = latest.get(item.id);
-    const preview = thread?.messages.at(-1)?.text || item.description;
+    const waiting = thread?.messages.some(message => message.approval?.status === "pending");
+    const working = streaming && activeTurnAgent === item.id;
+    const preview = working ? "Working…" : waiting ? "Needs your approval" : thread?.messages.at(-1)?.text || item.description;
     const on = item.id === agent?.id;
     return (
       <li key={item.id}>
@@ -446,7 +450,7 @@ export function Messenger() {
             window.addEventListener("pointercancel", clear, { once: true });
           }}
         >
-          <BlobAvatar color={item.color} icon={item.icon} size={wide ? 34 : 44} label={item.name} />
+          <BlobAvatar color={item.color} icon={item.icon} size={wide ? 34 : 44} label={item.name} state={waiting ? "approval" : working ? "working" : "ready"} />
           <span className="row-copy">
             <span className="row-name">{item.name}{item.pinned ? <span className="star" aria-label="Pinned"> ★</span> : null}</span>
             <span className="row-preview">{preview.replace(/\s+/g, " ").slice(0, 80)}</span>
@@ -527,6 +531,7 @@ export function Messenger() {
     }
     busyRef.current = false;
     setStreaming(false);
+    setActiveTurnAgent(null);
     setStatusNote("");
   }
 
@@ -545,6 +550,7 @@ export function Messenger() {
     pollsRef.current.add(job.assistantId);
     pendingTurnRef.current=job;
     setPendingAgent(job.agentId);
+    setActiveTurnAgent(job.agentId);
     if(job.cancelRequested){stopRequests.current.add(job.assistantId);setStopping(true);}
     busyRef.current = true;
     setStreaming(true);
@@ -655,6 +661,7 @@ export function Messenger() {
       else {
         busyRef.current = false;
         setStreaming(false);
+        setActiveTurnAgent(null);
       }
     }
   }
@@ -668,6 +675,7 @@ export function Messenger() {
   ) {
     if (!session || !isCurrentBrowserCache(cacheOwner)) return;
     busyRef.current = true;
+    setActiveTurnAgent(target.id);
     setStreaming(true);
     const startedAt = Date.now();
     setStatusNote("Thinking…");
@@ -885,6 +893,8 @@ export function Messenger() {
     void send(draft);
   }
 
+  const agentWorking = streaming && activeTurnAgent === agent?.id;
+  const needsApproval = messages.some(message => message.approval?.status === "pending");
   const showList = wide || !agent;
   const showChat = wide || Boolean(agent);
   const visibleMessages = find
@@ -896,7 +906,7 @@ export function Messenger() {
       {showList ? (
         <section className="inbox" aria-label="Assistants">
           <header className="side-top">
-            {wide ? null : (
+            {wide ? <h1 className="inbox-title desktop-inbox-title">Assistants</h1> : (
               <button type="button" className="round" aria-label="Account and settings" onClick={() => { setSettingsPage("home"); setSettingsOpen(true); }}>
                 <InitialAvatar label={account} size={28} />
               </button>
@@ -912,19 +922,18 @@ export function Messenger() {
               </button>
             </span>
           </header>
-          <h1 className="inbox-title">Assistants</h1>
+          {!wide ? <h1 className="inbox-title">Assistants</h1> : null}
           {!wide || listSearch ? (
             <input
               className="find side-find"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search"
+              placeholder="Search assistants"
               aria-label="Search assistants"
-              autoFocus={wide && listSearch}
             />
           ) : null}
           <ul className="rows">
-            {booting && !agents.length ? <li className="sec-label">Opening assistants…</li> : null}
+            {booting && !agents.length ? <li className="roster-loading" role="status" aria-label="Opening assistants">{[0,1,2,3].map(i=><div className="roster-skeleton" key={i} aria-hidden="true"><i/><span><b/><em/></span></div>)}</li> : null}
             {agentLoadError ? <li className="sec-label" role="alert">Couldn’t load assistants. <button type="button" onClick={() => { setBooting(true); setAgentLoadError(false); void load(); }}>Retry</button></li> : null}
             {historyLoadError && !agent ? <li className="sec-label" role="alert">Couldn’t sync conversation history. <button type="button" onClick={() => { setHistoryLoadError(false); void load(); }}>Retry</button></li> : null}
             {!booting && !agents.length && !agentLoadError ? <li className="sec-label">No assistants yet.</li> : null}
@@ -1041,6 +1050,7 @@ export function Messenger() {
                     >
                       {!mine ? <BlobAvatar color={agent.color} icon={agent.icon} size={22} label={agent.name} /> : null}
                       <div>
+                        {!mine && (parsed.body || message.emailDraft || message.approval) ? <span className="turn-author">{agent.name}</span> : null}
                         {message.replyTo ? <span className="quote">{message.replyTo.text}</span> : null}
                         {parsed.body || (message.attachments && message.attachments.length) || (!message.done && !message.emailDraft) ? (
                           <div className={mine ? "bubble user" : "bubble agent"}>
@@ -1147,7 +1157,7 @@ export function Messenger() {
                     <IconChevronDown size={14} />
                   </button>
                 ) : null}
-                {statusNote || streaming ? <p className="working working-bar" role="status">{statusNote || "Working…"} {pendingAgent === agent.id ? <button type="button" onClick={stopReply} disabled={stopping} aria-label="Stop reply">{stopping?"Stopping…":"Stop"}</button> : null}</p> : null}
+                {agentWorking || needsApproval ? <p className="working working-bar" role="status"><FoldGlyph state={needsApproval && !agentWorking ? "approval" : agentWorking && !stopping ? "working" : "ready"} size={28} />{agentWorking ? statusNote || "Working…" : "Needs your approval"} {pendingAgent === agent.id ? <button type="button" onClick={stopReply} disabled={stopping} aria-label="Stop reply">{stopping?"Stopping…":"Stop"}</button> : null}</p> : null}
                 {historyLoadError ? <p className="working working-bar" role="alert">Couldn’t sync conversation history. <button type="button" onClick={() => { setHistoryLoadError(false); void load(); }}>Retry</button></p> : null}
                 {reply ? (
                   <p className="replying">

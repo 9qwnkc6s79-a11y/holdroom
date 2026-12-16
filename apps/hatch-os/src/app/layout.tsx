@@ -32,7 +32,7 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/icons/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", type: "image/x-icon" },
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
     ],
     apple: "/icons/apple-touch-icon.png",
@@ -41,8 +41,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#FBFBFD" },
-    { media: "(prefers-color-scheme: dark)", color: "#FBFBFD" },
+    { media: "(prefers-color-scheme: light)", color: "#FCFBF8" },
+    { media: "(prefers-color-scheme: dark)", color: "#FCFBF8" },
   ],
   colorScheme: "light",
   width: "device-width",
@@ -60,7 +60,7 @@ export default function RootLayout({
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{document.documentElement.dataset.theme="light";document.documentElement.style.colorScheme="light";var m=document.querySelector('meta[name="theme-color"]');if(!m){m=document.createElement("meta");m.setAttribute("name","theme-color");document.head.appendChild(m);}m.setAttribute("content","#FBFBFD");}catch(e){}`,
+            __html: `try{document.documentElement.dataset.theme="light";document.documentElement.style.colorScheme="light";var m=document.querySelector('meta[name="theme-color"]');if(!m){m=document.createElement("meta");m.setAttribute("name","theme-color");document.head.appendChild(m);}m.setAttribute("content","#FCFBF8");}catch(e){}`,
           }}
         />
       </head>
