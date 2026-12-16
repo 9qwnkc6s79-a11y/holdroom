@@ -154,3 +154,13 @@ test("typing hides the mic and voice mode and keeps send", () => {
   assert.deepEqual(composerControls("Hello", true), { showMic: false, showVoice: false, showSend: true });
   assert.deepEqual(composerControls("   ", false), { showMic: true, showVoice: true, showSend: false });
 });
+
+test("conversation continuation uses the latest populated server thread and preserves an explicitly opened empty thread",async()=>{
+  const {latestThread}=await import("./derive.ts");
+  const row=(id:string,updatedAt:string,text:string):ChatThread=>({id,agentId:"general",departmentId:"hq-ops",title:id,createdAt:updatedAt,updatedAt,messages:text?[{id:id+"-message",role:"user",text,done:true}]:[]});
+  const old=row("earlier","2026-12-15T18:00:00Z","old");
+  const remote=row("other-device","2026-12-15T19:00:00Z","new");
+  const empty=row("empty","2026-12-15T20:00:00Z","");
+  assert.equal(latestThread([empty,old,remote],"general")?.id,"other-device");
+  assert.equal(latestThread([empty,old,remote],"general","empty")?.id,"empty");
+});

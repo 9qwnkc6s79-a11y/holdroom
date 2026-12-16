@@ -928,3 +928,5 @@ select {
 .memory-row { display:flex; align-items:center; gap:12px; justify-content:space-between; padding:12px 0; border-top:1px solid var(--line); font-size:14px; overflow-wrap:anywhere; }
 .memory-row button { flex:none; align-self:center; }
 .memory-error { color:var(--title); font-size:13px; }
+
+.composer-row .voice-go:disabled { opacity: .35; cursor: default; }

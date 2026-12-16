@@ -10,7 +10,8 @@ test("composer, live progress and citation chips reflect the actual chat state",
   if (await got.isVisible().catch(() => false)) await got.click();
   const composer = page.getByRole("textbox", { name: "Message Hatch", exact: true });
   await expect(composer).toBeVisible();
-  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await composer.fill("Synthetic budget QA fixture");
   await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveCount(0);
   await page.route(/\/api\/chat\/?$/, route => route.fulfill({ json: { phase: "wait", state: { fixture: true }, status: "Searching sample documents" } }));
@@ -105,4 +106,47 @@ test("switching tester accounts never inherits the previous browser transcript",
   await page.waitForURL(/\/chat/);
   await page.goto("/chat?agent=general");
   await expect(page.getByText("Fictional private account A",{exact:true})).toHaveCount(0);
+});
+
+test("the same signed account continues a completed conversation on two separate browser devices", async ({page,browser}) => {
+  const first="Cross-device fixture first "+Date.now();
+  const follow="Cross-device fixture follow-up";
+  const signIn=async(p:typeof page)=>{
+    await p.route("**/sw.js",route=>route.abort());
+    await p.goto("/signin");
+    await p.getByLabel("Your code").fill("HATCH-TEST");
+    await p.getByRole("button",{name:"Sign in",exact:true}).click();
+    await p.waitForURL(/\/chat/);
+    await p.goto("/chat?agent=general");
+    const got=p.getByRole("button",{name:"Got it"});
+    if(await got.isVisible().catch(()=>false))await got.click();
+    await expect(p.getByRole("textbox",{name:"Message Hatch"})).toBeVisible();
+    await expect(p.getByRole("button",{name:"Dictate",exact:true})).toHaveCount(0);
+    await expect(p.getByRole("button",{name:"Voice chat",exact:true})).toHaveCount(0);
+  };
+  await signIn(page);
+  await page.getByRole("textbox",{name:"Message Hatch"}).fill(first);
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(page.locator(".bubble.agent").last()).not.toHaveText("");
+  const before=await page.request.get("/api/threads");
+  expect(before.ok()).toBe(true);
+  const history=(await before.json()).threads as {id:string;messages:{text:string}[]}[];
+  const thread=history.find(t=>t.messages.some(m=>m.text===first));
+  expect(thread).toBeTruthy();
+  const second=await browser.newContext({viewport:{width:390,height:844}});
+  try {
+    const other=await second.newPage();
+    await signIn(other);
+    await expect(other.getByText(first,{exact:true})).toBeVisible();
+    await other.getByRole("textbox",{name:"Message Hatch"}).fill(follow);
+    await other.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(other.locator(".bubble.agent").last()).not.toHaveText("");
+    await expect.poll(async()=>{
+      const response=await other.request.get("/api/threads");
+      const data=await response.json();
+      return data.threads.find((item:{id:string})=>item.id===thread!.id)?.messages.some((m:{text:string})=>m.text===follow);
+    }).toBe(true);
+    await page.reload();
+    await expect(page.getByText(follow,{exact:true})).toBeVisible();
+  } finally {await second.close();}
 });

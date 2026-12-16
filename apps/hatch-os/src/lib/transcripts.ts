@@ -7,15 +7,25 @@ function count(thread?: ChatThread | null) {
   return thread?.messages?.length || 0;
 }
 
-/** The copy with more messages wins. An empty server thread must not erase a local one. */
+/** Same-account server history is authoritative once it contains a completed
+ * reply. Preserve local optimistic messages while the server is still behind. */
 export function richerThread(a?: ChatThread | null, b?: ChatThread | null): ChatThread | null {
   if (!a?.agentId || a.archived) return b?.agentId && !b.archived ? b : null;
   if (!b?.agentId || b.archived) return a;
   if (a.agentId !== b.agentId) return count(a) >= count(b) ? a : b;
+  if (a.id !== b.id) {
+    // Earlier web releases created empty phantom threads. Do not select them
+    // over a real conversation, but choose a newer nonempty remote conversation.
+    if (!count(a) || !count(b)) return count(a) >= count(b) ? a : b;
+    if (a.id.startsWith("local-") && a.messages.some(m => !m.done)) return a;
+    if (b.id.startsWith("local-") && b.messages.some(m => !m.done)) return b;
+    return a.updatedAt > b.updatedAt ? a : b;
+  }
   if (count(a) !== count(b)) return count(a) > count(b) ? a : b;
-  // Same length: keep the copy already on the phone. A newer empty-equal server
-  // thread was replacing the conversation after each reply.
-  return a;
+  if (b.messages.some((m,index) => m.done && !a.messages[index]?.done)) return b;
+  if (a.messages.some((m,index) => m.done && !b.messages[index]?.done)) return a;
+  if (b.messages.every(m => !m.id.startsWith("local-"))) return b;
+  return a.updatedAt > b.updatedAt ? a : b;
 }
 
 export function mergeThreads(local: ChatThread[], server: ChatThread[]): ChatThread[] {

@@ -6,7 +6,7 @@ import { useHatch } from "@/components/AppProvider";
 import { MarkdownPreview } from "@/components/MarkdownPreview";
 import { BlobAvatar, InitialAvatar } from "@/components/os/Avatar";
 import { IconPicker } from "@/components/os/IconPicker";
-import { IconArrowUp, IconCamera, IconChevronDown, IconChevronLeft, IconFile, IconImage, IconLock, IconMail, IconMic, IconMonitor, IconPlus, IconScan, IconSearch, IconSettings, IconWave, IconX } from "@/components/os/Icons";
+import { IconArrowUp, IconCamera, IconChevronDown, IconChevronLeft, IconFile, IconImage, IconLock, IconMail, IconMonitor, IconPlus, IconScan, IconSearch, IconSettings, IconX } from "@/components/os/Icons";
 import { ModelEthics } from "@/components/os/ModelEthics";
 import { EmailDraftCard } from "@/components/os/EmailDraftCard";
 import { SettingsScreen } from "@/components/os/SettingsScreen";
@@ -189,7 +189,6 @@ export function Messenger() {
   const pollsRef = useRef(new Set<string>());
   const followRef = useRef<(job: PendingJob) => Promise<void>>(async () => undefined);
   const queueRef = useRef<{ text: string; userId: string; agentId: string; context?: string; attachments?: ChatAttachment[] }[]>([]);
-  const announcedRef = useRef(new Set<string>());
   const recentSend = useRef("");
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
@@ -273,6 +272,7 @@ export function Messenger() {
         if (!isCurrentBrowserCache(cacheOwner)) return;
         setThreads((current) => {
           if (!isCurrentBrowserCache(cacheOwner)) return [];
+          if (busyRef.current) return current;
           const merged = mergeThreads(mergeThreads(readTranscripts(cacheOwner), current), serverThreads);
           writeTranscripts(merged, cacheOwner);
           return merged;
@@ -292,7 +292,14 @@ export function Messenger() {
     void load().catch(() => undefined);
     const onRefresh = () => void load();
     window.addEventListener("hatch-refresh", onRefresh);
-    return () => window.removeEventListener("hatch-refresh", onRefresh);
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      window.removeEventListener("hatch-refresh", onRefresh);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, [cacheOwner]);
 
   useEffect(() => {
@@ -349,7 +356,7 @@ export function Messenger() {
     }
     setMessages((prev) => {
       const next = chosen?.messages || [];
-      if (!switched && next.length < prev.length) return prev;
+      if (!switched && next.length < prev.length && chosen?.id === activeThread) return prev;
       return next;
     });
     if (switched) {
@@ -365,7 +372,7 @@ export function Messenger() {
     const next = { ...seenMap(), [agent.id]: new Date().toISOString() };
     localStorage.setItem("hatch-seen", JSON.stringify(next));
     setSeen(next);
-  }, [agent, latest, streaming, cacheOwner]);
+  }, [agent, latest, streaming, cacheOwner, activeThread]);
 
   const lastMessage = messages[messages.length - 1];
   const contentScrollKey = `${messages.length}:${lastMessage?.id || ""}:${lastMessage?.text?.length || 0}:${lastMessage?.emailDraft?.id || ""}:${lastMessage?.approval?.id || ""}`;
@@ -406,31 +413,6 @@ export function Messenger() {
     if (item.id === "general" || item.departmentId === "enterprise") continue;
     const key = workspaceLabel(item.departmentId) || "Firm";
     grouped.set(key, [...(grouped.get(key) || []), item]);
-  }
-
-  function dictate() {
-    type Rec = {
-      lang: string;
-      start: () => void;
-      onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
-    };
-    const host = window as Window & { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec };
-    const Ctor = host.SpeechRecognition || host.webkitSpeechRecognition;
-    if (!Ctor) {
-      setStatusNote("Dictation isn’t available in this browser.");
-      return;
-    }
-    const rec = new Ctor();
-    rec.lang = "en-US";
-    rec.onresult = (event) => {
-      const said = event.results?.[0]?.[0]?.transcript || "";
-      if (said) setDraft((prev) => (prev ? `${prev} ${said}` : said));
-    };
-    try {
-      rec.start();
-    } catch {
-      setStatusNote("Dictation isn’t available in this browser.");
-    }
   }
 
   function agentRow(item: HatchAgent) {
@@ -715,14 +697,6 @@ export function Messenger() {
     } else {
       mapMessages(target.id, target.departmentId, (current) => [...current, assistant]);
     }
-    if (!announcedRef.current.has(target.id)) {
-      announcedRef.current.add(target.id);
-      void fetch("/api/threads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ departmentId: target.departmentId, agentId: target.id, title: display.slice(0, 42) }),
-      }).catch(() => undefined);
-    }
     const paint = (patch: Partial<ChatMessage>) => {
       mapMessages(target.id, target.departmentId, (current) =>
         current.map((item) => (item.id === assistant.id ? { ...item, ...patch } : item)),
@@ -808,6 +782,7 @@ export function Messenger() {
         const decoder = new TextDecoder();
         let buffer = "";
         let streamed = "";
+        let streamThread = thread;
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -819,6 +794,11 @@ export function Messenger() {
             const line = part.replace(/^data:\s*/, "");
             if (!line) continue;
             const payload = JSON.parse(line) as LivePayload & { delta?: string; done?: boolean };
+            if (payload.threadId && payload.threadId !== streamThread) {
+              streamThread = payload.threadId;
+              const current = readTranscripts(cacheOwner).find(item => item.agentId === target.id)?.messages || [];
+              rememberConversation(target.id, streamThread, target.departmentId, current);
+            }
             if (payload.delta) {
               streamed += payload.delta;
               paint({ text: streamed });
@@ -1205,19 +1185,12 @@ export function Messenger() {
                       }
                     }}
                   />
-                  {webComposerControls(draft, chips.length).showMic ? <button type="button" className="mic" aria-label="Dictate" onClick={dictate}><IconMic /></button> : null}
-                  {webComposerControls(draft, chips.length).showSend ? (
-                    <button type="submit" className="voice-go" aria-label="Send">
-                      <IconArrowUp />
-                    </button>
-                  ) : (
-                    <button type="button" className="voice-go" aria-label="Voice chat" onClick={dictate}>
-                      <IconWave />
-                    </button>
-                  )}
+                  <button type="submit" className="voice-go" aria-label="Send" disabled={!webComposerControls(draft, chips.length).showSend}>
+                    <IconArrowUp />
+                  </button>
                 </div>
               </form>
-              <p className="private">Runs on your firm’s own single-tenant server. Sends wait for you.</p>
+              <p className="private">Runs on your firm’s own single-tenant server. Voice isn’t available in this beta.</p>
               </div>
               {attachOpen ? (
                 <div className="popover attach" role="menu">

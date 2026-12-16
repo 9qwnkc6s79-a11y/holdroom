@@ -340,3 +340,12 @@ export function startersForAgent(agent: { id: string } | undefined): string[] {
     "Draft a short internal status update",
   ];
 }
+
+/** Continue the latest real conversation unless the person explicitly opened
+ * a different thread (including a deliberately created empty thread). */
+export function latestThread(threads: ChatThread[], agentId: string, threadId?: string): ChatThread | undefined {
+  const available=threads.filter(thread=>thread.agentId===agentId&&!thread.archived);
+  if(threadId)return available.find(thread=>thread.id===threadId);
+  const sorted=available.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  return sorted.find(thread=>thread.messages.length>0)||sorted[0];
+}
