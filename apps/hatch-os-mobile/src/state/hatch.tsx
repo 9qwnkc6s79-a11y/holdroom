@@ -24,7 +24,7 @@ import { DEMO_AGENTS, demoThreads } from "@/demo/seed";
 import { demoMode } from "@/demo/mode";
 import { EMPTY_AGENT_PREFS, parseAgentCache, parseAgentPrefs, presentAgents, withHidden, withName, withPin, type AgentPrefs } from "@/lib/agent-prefs";
 import { BUILTIN_AGENTS, agentOrBuiltin, isSeededAgent } from "@/lib/builtins";
-import { accessibleDepartments, acceptedFilename, activityLine, explainFailure, isWaitStatus, kindFromFilename, presenceState } from "@/lib/derive";
+import { accessibleDepartments, acceptedFilename, activityLine, explainFailure, isWaitStatus, kindFromFilename, latestThread, presenceState } from "@/lib/derive";
 import { kvGet, kvSet } from "@/lib/kv";
 import { accountCacheKey } from "@/lib/account-cache";
 import { isPhoto, keepImage, preparePhoto } from "@/lib/photos";
@@ -83,13 +83,6 @@ interface HatchValue {
 const HatchContext = createContext<HatchValue | null>(null);
 const AGENT_CACHE_KEY = "hatch.agents.cache.v1";
 const AGENT_PREFS_KEY = "hatch.agent.prefs.v1";
-
-function latestThread(threads: ChatThread[], agentId: string, threadId?: string): ChatThread | undefined {
-  if (threadId) return threads.find((thread) => thread.id === threadId);
-  return threads
-    .filter((thread) => thread.agentId === agentId && !thread.archived)
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
-}
 
 function messageOf(error: unknown): string {
   if (error instanceof ApiError) return explainFailure(error.message, error.status);
@@ -361,7 +354,7 @@ export function HatchProvider({ children }: { children: ReactNode }) {
           note: file.note,
           previewUri: file.kind === "Image" ? file.uri : undefined,
         }));
-      const threadId = item.threadId || turnsRef.current[item.agentId]?.threadId;
+      const threadId = item.threadId || turnsRef.current[item.agentId]?.threadId || latestThread(threadsRef.current,item.agentId)?.id;
       const body: ChatRequest = {
         departmentId: agent.departmentId,
         defaultDepartmentId: agent.writeDepartmentId,
@@ -480,16 +473,17 @@ export function HatchProvider({ children }: { children: ReactNode }) {
           })),
         };
         const existing = turnsRef.current[input.agentId];
-        const base = existing?.messages || latestThread(threadsRef.current, input.agentId, input.threadId)?.messages || [];
+        const selectedThread = latestThread(threadsRef.current, input.agentId, input.threadId);
+        const base = existing?.messages || selectedThread?.messages || [];
         writeTurn(input.agentId, () => ({
           agentId: input.agentId,
-          threadId: input.threadId || existing?.threadId,
+          threadId: input.threadId || existing?.threadId || selectedThread?.id,
           phase: existing?.phase || "thinking",
           status: existing?.status || "Thinking…",
           messages: [...base, user],
         }));
         const queue = queues.current[input.agentId] || [];
-        queue.push({ ...input, text, resolve });
+        queue.push({ ...input, threadId: input.threadId || existing?.threadId || selectedThread?.id, text, resolve });
         queues.current[input.agentId] = queue;
         void pump(input.agentId);
       }),

@@ -85,8 +85,9 @@ export async function runChatTurn(input: ChatTurnInput, hooks: ChatTurnHooks = {
   }
 
   const scope = input.testerCode || "staff";
-  const thread = input.threadId ? await getThreadScoped(scope, input.threadId) : createThread(workspaceId, query.slice(0, 42));
-  const active = thread || createThread(workspaceId, query.slice(0, 42));
+  const hatchAgent = resolveAgent(input.agentId);
+  const thread = input.threadId ? await getThreadScoped(scope, input.threadId) : createThread(workspaceId, query.slice(0, 42), hatchAgent.id);
+  const active = thread || createThread(workspaceId, query.slice(0, 42), hatchAgent.id);
   hooks.onStart?.({ threadId: active.id });
 
   const sources = [
@@ -104,7 +105,6 @@ export async function runChatTurn(input: ChatTurnInput, hooks: ChatTurnHooks = {
   });
   const assistantMsg = newChatMessage("assistant", "", { done: false });
   await saveThreadScoped(scope, appendThreadMessages(active.id, [userMsg]));
-  const hatchAgent = resolveAgent(input.agentId);
   recordAuditEntry(
     {
       name: "ask",

@@ -13,7 +13,7 @@ export function chatProgress(payload: { status?: string; note?: string }): strin
 
 export function webComposerControls(text: string, attachmentCount: number) {
   const typing = Boolean(text.trim());
-  return { showMic: !typing, showSend: typing || attachmentCount > 0 };
+  return { showMic: false, showSend: typing || attachmentCount > 0 };
 }
 
 /** Match the mobile client: don't display a retrieved-but-unused reference. */

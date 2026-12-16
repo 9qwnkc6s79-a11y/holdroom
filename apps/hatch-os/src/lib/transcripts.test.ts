@@ -44,11 +44,11 @@ describe("transcript merge", () => {
     assert.equal(legal?.messages.length, 1);
   });
 
-  it("keeps the local copy when both sides have the same number of messages", () => {
+  it("uses the newest authoritative copy when both sides have the same number of messages", () => {
     const local = thread("general", ["Hello", "Hi"], "2026-11-19T18:00:00.000Z");
     const server = thread("general", ["Hello", "Server"], "2026-11-19T18:10:00.000Z");
     const merged = mergeThreads([local], [server]);
-    assert.equal(merged[0]?.messages[1]?.text, "Hi");
+    assert.equal(merged[0]?.messages[1]?.text, "Server");
   });
 
   it("does not prefer an empty thread just because it is newer", () => {
@@ -58,4 +58,15 @@ describe("transcript merge", () => {
     );
     assert.equal(chosen?.messages.length, 2);
   });
+});
+
+it("picks up a newer nonempty conversation from another device even when an older conversation is longer",()=>{
+  const local={...thread("general",["Old","Old answer","More","More answer"],"2026-12-15T18:00:00Z"),id:"old-thread"};
+  const remote={...thread("general",["New conversation","New answer"],"2026-12-15T19:00:00Z"),id:"new-thread"};
+  assert.equal(mergeThreads([local],[remote])[0]?.id,"new-thread");
+});
+it("picks the server's completed reply rather than a stale local pending bubble",()=>{
+  const local=thread("general",["Question",""],"2026-12-15T19:00:00Z");local.messages[1].done=false;
+  const remote=thread("general",["Question","Finished"],"2026-12-15T18:59:00Z");
+  assert.equal(richerThread(local,remote)?.messages[1].text,"Finished");
 });

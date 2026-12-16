@@ -12,8 +12,8 @@ test("server status is shown even if note is absent; legacy and warming notes su
 
 test("web mic steps aside while typing and send remains available for attachments", () => {
   assert.deepEqual(webComposerControls("hello", 0), { showMic: false, showSend: true });
-  assert.deepEqual(webComposerControls("", 0), { showMic: true, showSend: false });
-  assert.deepEqual(webComposerControls("", 1), { showMic: true, showSend: true });
+  assert.deepEqual(webComposerControls("", 0), { showMic: false, showSend: false });
+  assert.deepEqual(webComposerControls("", 1), { showMic: false, showSend: true });
 });
 
 test("only cited, safe, deduplicated sources become web chips", () => {
