@@ -1,4 +1,5 @@
 import Svg, { Circle, Path } from "react-native-svg";
+import { FoldGlyph } from "./FoldGlyph";
 
 interface IconProps {
   size?: number;
@@ -15,19 +16,7 @@ function Glyph({ d, size = 16, color = "#8E8E98", strokeWidth = 1.75 }: IconProp
 }
 
 export function HatchMark({ size = 22 }: { size?: number }) {
-  const height = (size * 18) / 24;
-  return (
-    <Svg width={size} height={height} viewBox="0 0 24 18" fill="none">
-      <Path d="M3.2 6.1 L8.4 2.2" stroke="#84B6FF" strokeWidth={1.7} strokeLinecap="round" />
-      <Path
-        d="M9.2 5.4 H18.6 A2.6 2.6 0 0 1 21.2 8 V12.6 A2.6 2.6 0 0 1 18.6 15.2 H5.6 A2.6 2.6 0 0 1 3 12.6 V8 A2.6 2.6 0 0 1 5.6 5.4"
-        stroke="#FAFAFA"
-        strokeWidth={1.6}
-        strokeLinejoin="round"
-      />
-      <Path d="M6.4 9.5 H15.2" stroke="#84B6FF" strokeWidth={1.7} strokeLinecap="round" />
-    </Svg>
-  );
+  return <FoldGlyph size={size} allowMotion={false} />;
 }
 
 export function IconHome(props: IconProps) {

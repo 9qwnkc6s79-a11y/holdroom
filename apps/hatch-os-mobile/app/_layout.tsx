@@ -3,7 +3,7 @@ import "react-native-reanimated";
 
 import { useEffect, type ReactNode } from "react";
 import { Platform, View } from "react-native";
-import { DarkTheme, ThemeProvider } from "@react-navigation/native";
+import { DefaultTheme, ThemeProvider } from "@react-navigation/native";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
@@ -28,9 +28,9 @@ const webMetrics: Metrics | undefined =
     : undefined;
 
 const navigationTheme = {
-  ...DarkTheme,
+  ...DefaultTheme,
   colors: {
-    ...DarkTheme.colors,
+    ...DefaultTheme.colors,
     background: colors.bg,
     card: colors.bg,
     border: colors.line,
@@ -67,7 +67,7 @@ export default function RootLayout() {
                 <HatchProvider>
                   <Boot>
                     <ThemeProvider value={navigationTheme}>
-                      <StatusBar style="light" />
+                      <StatusBar style="dark" />
                       <Stack
                         screenOptions={{
                           headerShown: false,

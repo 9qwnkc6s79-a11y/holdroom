@@ -22,7 +22,7 @@ export function MotionProvider({ children }: { children: ReactNode }) {
       setSystemReduced(value);
       reduced.value = value ? 1 : 0;
       setReady(true);
-    });
+    }).catch(() => { if (mounted) { setSystemReduced(true); reduced.value = 1; setReady(true); } });
     const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
       setSystemReduced(value);
       reduced.value = value ? 1 : 0;

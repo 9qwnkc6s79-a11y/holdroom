@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { PanResponder, Pressable, View } from "react-native";
 import { T } from "@/components/chrome";
+import type { FoldState } from "@/components/FoldGlyph";
 import { ShapeAvatar, shapeFor } from "@/components/ShapeAvatar";
 import { formatWhen } from "@/lib/derive";
 import { colors, type } from "@/theme/presenceTokens";
@@ -14,6 +15,7 @@ export function AssistantRow({
   pinned,
   unread,
   index,
+  state = "ready",
   onPress,
   onPin,
   onDelete,
@@ -24,6 +26,7 @@ export function AssistantRow({
   pinned: boolean;
   unread: boolean;
   index: number;
+  state?: FoldState;
   onPress: () => void;
   onPin: () => void;
   onDelete: () => void;
@@ -103,9 +106,9 @@ export function AssistantRow({
             }
             onPress();
           }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10, paddingHorizontal: 8, backgroundColor: colors.bg }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, paddingHorizontal: 8, backgroundColor: colors.bg }}
         >
-          <ShapeAvatar name={name} shape={shapeFor(index)} size={48} />
+          <ShapeAvatar name={name} shape={shapeFor(index)} size={46} state={state} />
           <View style={{ flex: 1, gap: 2 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <T style={[type.rowTitle, { color: colors.fg, flexShrink: 1 }]} numberOfLines={1}>{name}</T>
@@ -118,6 +121,7 @@ export function AssistantRow({
             {unread ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.blueButton }} /> : null}
           </View>
         </Pressable>
+        <View style={{ marginLeft:66, marginRight:8, height:1, backgroundColor:colors.line }} accessibilityElementsHidden />
       </View>
     </View>
   );

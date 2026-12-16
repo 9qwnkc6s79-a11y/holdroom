@@ -4,7 +4,7 @@ import * as WebBrowser from "expo-web-browser";
 import { privacyUrl, termsUrl } from "@/api/config";
 import { useRouter } from "expo-router";
 import { HatchMark } from "@/components/icons";
-import { PresenceSphere } from "@/components/PresenceSphere";
+import { FoldGlyph } from "@/components/FoldGlyph";
 import { PressableScale } from "@/components/PressableScale";
 import { Screen, T, mono } from "@/components/chrome";
 import { hapticMedium } from "@/lib/haptics";
@@ -53,7 +53,7 @@ export default function SignInScreen() {
         </T>
       </View>
       <View style={{ paddingTop: 28, paddingHorizontal: 24, gap: 0 }}>
-        <PresenceSphere preset="signIn" state="idle" />
+        <FoldGlyph size={60} allowMotion={false} />
         <T style={[type.signInTitle, { color: colors.fg, marginTop: 22 }]}>Sign in to your firm</T>
         <T style={[type.body, { color: colors.muted, marginTop: 10 }]}>
           Enter your invite code to connect to your firm’s private host. Work stays off OpenAI and Anthropic.

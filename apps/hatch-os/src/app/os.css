@@ -2,20 +2,20 @@
   color-scheme: light;
   --safe-top: calc(var(--safe-inset-top, env(safe-area-inset-top, 0px)) + 8px);
   --safe-bottom: calc(var(--safe-inset-bottom, env(safe-area-inset-bottom, 0px)) + 12px);
-  --bg: #fbfbfd;
-  --elev: #f7f7f8;
-  --side: #f2f1f8;
-  --side-hover: #e9e8f2;
-  --side-active: #e4e2f1;
-  --hover-bg: #e9e8f2;
-  --ink: #17171c;
-  --title: #17171c;
-  --secondary: #3b3b45;
-  --muted: #6a6a78;
-  --line: #e3e3eb;
-  --line-strong: #d4d4de;
-  --agent: #f0f0f0;
-  --agent-ink: #17171c;
+  --bg: #fcfbf8;
+  --elev: #f7f4ef;
+  --side: #f5f3ef;
+  --side-hover: #ede9e3;
+  --side-active: #eeeafb;
+  --hover-bg: #ede9e3;
+  --ink: #252422;
+  --title: #252422;
+  --secondary: #45423e;
+  --muted: #696661;
+  --line: #e5e1da;
+  --line-strong: #d6d1ca;
+  --agent: #fcfbf8;
+  --agent-ink: #252422;
   --agent-line: transparent;
   --user: #6b4fd8;
   --user-ink: #ffffff;
@@ -26,12 +26,12 @@
   --accent: #6b4fd8;
   --accent-ink: #5b47c8;
   --accent-soft: #eeeafc;
-  --stone: #f2f1f8;
-  --sheet: #fbfbfd;
+  --stone: #f3f0eb;
+  --sheet: #fcfbf8;
   --card: #ffffff;
   --chip: #ffffff;
-  --icon: #3b3b45;
-  --track: #e3e3eb;
+  --icon: #45423e;
+  --track: #e5e1da;
   --bad: #b91c1c;
   --bad-bg: #fef2f2;
   --shadow: 0 1px 3px rgba(23, 23, 40, 0.05);
@@ -46,8 +46,8 @@
   font-variant-numeric: tabular-nums;
 }
 .msg { height: calc(100dvh - var(--beta-banner-h, 0px)); min-height: 0; overflow: hidden; background: var(--bg); }
-.msg.is-wide { display: grid; grid-template-columns: 264px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.msg.is-wide.is-pane { grid-template-columns: 264px minmax(280px, 1fr) minmax(300px, 46%); }
+.msg.is-wide { display: grid; grid-template-columns: 286px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.msg.is-wide.is-pane { grid-template-columns: 286px minmax(280px, 1fr) minmax(280px, 340px); }
 .msg.is-wide .inbox {
   background: var(--side);
   border-right: 1px solid var(--line);
@@ -89,7 +89,7 @@
 .initials {
   display: inline-flex; align-items: center; justify-content: center;
   line-height: 1; text-align: center; border-radius: 50%;
-  background: #ececf2; color: #4a4a58; font-weight: 600;
+  background: #f3f0eb; color: #696661; font-weight: 600;
   letter-spacing: -0.02em;
 }
 .sphere {
@@ -106,7 +106,7 @@
 .blob, .agent-avatar {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
   flex: none; line-height: 0; text-align: center;
-  border-radius: 50%; color: #4a4a58; background: #ececf2;
+  border-radius: 50%; color: #696661; background: #f3f0eb;
 }
 .blob svg, .agent-avatar svg { display: block; flex: none; }
 .blob-badge {
@@ -930,3 +930,95 @@ select {
 .memory-error { color:var(--title); font-size:13px; }
 
 .composer-row .voice-go:disabled { opacity: .35; cursor: default; }
+
+
+/* Quiet Workspace: keep the messenger’s interaction contract, refine the chrome. */
+.msg { --quiet-gutter: 24px; }
+.side-top { height: 60px; padding: 0 18px; justify-content: space-between; }
+.side-top .desktop-inbox-title { display: block; padding: 0; margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.025em; }
+.side-top .iconbtn.fill { background: var(--primary); border-color: var(--primary); color: var(--on-primary); border-radius: 11px; }
+.side-find { height: 40px; margin: 1px 16px 14px; background: var(--stone); border: 0; border-radius: 11px; width: calc(100% - 32px); }
+.rows { padding: 0 9px 10px; }
+.row { grid-template-columns: 44px minmax(0,1fr) auto; gap: 11px; min-height: 62px; border-radius: 12px; padding: 9px 12px; }
+.row-name { font-size: 16px; font-weight: 650; }
+.row-preview { font-size: 13px; line-height: 1.5; }
+.row-time { font-family: var(--sans); font-size: 11.5px; }
+.row-copy { min-width: 0; display: grid; gap: 3px; }
+.letter-av { border-radius: 11px; }
+.sec-label { text-transform: uppercase; font-weight: 600; letter-spacing: .045em; font-size: 10.5px; padding: 14px 12px 7px; }
+.unread { box-shadow: none; }
+.inbox .rows > li > .rows { padding: 0; }
+.chat-top { border-bottom: 1px solid var(--line); min-height: 66px; }
+.who { background: transparent; border: 0; padding: 7px 10px; border-radius: 12px; box-shadow: none; font-size: 17px; }
+.msg.is-wide .chat-top { justify-content: flex-start; padding: 0 22px; }
+.msg.is-wide .chat-top .head-right { right: 20px; }
+.msg .head-right .iconbtn { background: var(--stone); width: 38px; height: 38px; border-radius: 50%; }
+.msg .round.back-btn { background: var(--stone); border: 0; }
+.msg .stream { padding-top: 18px; }
+.msg .turn { align-items: flex-start; gap: 10px; margin-bottom: 19px; }
+.msg .turn:not(.mine) > .blob, .msg .turn:not(.mine) > .letter-av, .msg .turn:not(.mine) > .sphere { display: inline-flex; margin-top: 10px; }
+.msg .turn:not(.mine) > div { max-width: min(88%, 640px); min-width: 0; }
+.msg .turn:not(.mine) .bubble.agent { background: transparent; border-radius: 0; padding: 8px 0 5px; max-width: 100%; font-size: 16px; line-height: 1.55; overflow-wrap: anywhere; }
+.msg .bubble.user { font-size: 15.5px; border-radius: 18px; }
+.msg .source-pills { margin-top: 10px; }
+.msg .source-pill { border-radius: 9px; background: var(--card); padding: 7px 11px; max-width: 100%; }
+.msg .approve, .msg .email-draft-card { border-radius: 14px; box-shadow: none; }
+.msg .chat-dock { border-top: 1px solid var(--line); }
+.msg .composer { border-radius: 17px; box-shadow: none; }
+.msg .working-bar { margin: 0 2px; }
+.msg .working-bar button { margin-left: auto; color: var(--accent-ink); border-color: transparent; background: transparent; }
+.msg .working-bar button:hover { background: var(--accent-soft); }
+.msg .working-bar::before { box-shadow: none; }
+.msg .initials { background: var(--stone); color: var(--ink); }
+.msg .inbox .new-assistant { background: var(--primary); color: var(--on-primary); }
+.msg .roster-loading { display: grid; gap: 18px; padding: 18px 12px; }
+.msg .roster-skeleton { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; }
+.msg .roster-skeleton i { display: block; border-radius: 12px; width: 44px; height: 44px; background: var(--stone); }
+.msg .roster-skeleton span { display: grid; gap: 8px; }
+.msg .roster-skeleton b, .msg .roster-skeleton em { display: block; border-radius: 6px; height: 8px; background: var(--line); width: 60%; }
+.msg .roster-skeleton em { width: 82%; background: var(--stone); }
+@media (max-width: 959px) {
+  .side-top { height: auto; padding: var(--safe-top) 18px 0; }
+  .side-top .iconbtn.fill { width: 44px; height: 44px; border-radius: 50%; }
+  .inbox-title { font-size: 32px; font-weight: 650; padding: 12px 20px 0; }
+  .side-find { margin: 13px 18px 10px; width: calc(100% - 36px); }
+  .row { min-height: 72px; padding: 10px 12px; }
+  .row-name { font-size: 17px; }
+  .row-preview { font-size: 13.5px; }
+  .msg .turn { gap: 8px; }
+  .msg .turn:not(.mine) > div { max-width: calc(100% - 32px); }
+  .msg .chat-top { height: 64px; }
+}
+
+/* Fold is a small, local presence. Only actual in-flight work animates. */
+.fold-glyph {
+  --fold-size: 28px;
+  display: inline-block;
+  position: relative;
+  inline-size: var(--fold-size);
+  block-size: var(--fold-size);
+  flex: 0 0 var(--fold-size);
+  overflow: hidden;
+  vertical-align: middle;
+  background: center / contain no-repeat url("/fold/fold-ready-96.png");
+}
+.fold-glyph[data-fold="working"] { background-image: url("/fold/fold-working-96.png"); }
+.fold-glyph[data-fold="approval"] { background-image: url("/fold/fold-approval-96.png"); }
+@media (prefers-reduced-motion: no-preference) {
+  .fold-glyph[data-fold="working"]:not([data-still]) { background-image: none; }
+  .fold-glyph[data-fold="working"]:not([data-still])::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: calc(var(--fold-size) * 24);
+    height: var(--fold-size);
+    background: left center / 100% 100% no-repeat url("/fold/fold-working-strip.png");
+    animation: hatch-fold-working 2360ms steps(24, end) infinite;
+  }
+}
+@keyframes hatch-fold-working { to { transform: translateX(-100%); } }
+.msg .working-bar:has(.fold-glyph)::before { content: none; }
+.msg .working-bar .fold-glyph { margin-right: 1px; }
+
+.msg .turn-author { font-size: 13px; font-weight: 650; color: var(--title); line-height: 1.4; margin: 3px 0 2px; }
+.msg .turn:not(.mine) > .blob, .msg .turn:not(.mine) > .letter-av { margin-top: 1px; }
