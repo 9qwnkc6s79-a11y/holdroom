@@ -412,6 +412,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(input),
+          signal: AbortSignal.timeout(12000),
         });
         const data = (await res.json()) as {
           error?: string;
@@ -443,7 +444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         void refresh();
         return true;
       } catch {
-        setPairError("Can’t reach Hatch. Join the office network or the firm VPN, then retry.");
+        setPairError("Couldn’t reach Hatch. Check your connection and try again.");
         return false;
       }
     },

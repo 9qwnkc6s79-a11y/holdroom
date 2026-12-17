@@ -11,13 +11,9 @@ export async function POST(req: Request) {
     text?: string;
     screenshot?: string;
     page?: string;
-    agent?: string;
-    testerLabel?: string;
-    inviteCode?: string;
     ua?: string;
-    errors?: string[];
   } | null;
-  const text = (body?.text || "").trim();
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
   if (!text) return Response.json({ error: "Write a note first." }, { status: 400 });
   if (text.length > 4000) return Response.json({ error: "That note is too long." }, { status: 400 });
   const shot = typeof body?.screenshot === "string" && body.screenshot.startsWith("data:image/") && body.screenshot.length < 700_000
@@ -29,12 +25,9 @@ export async function POST(req: Request) {
       id,
       text,
       screenshot: shot,
-      page: (body?.page || "").slice(0, 200),
-      agent: (body?.agent || "").slice(0, 80),
-      testerLabel: (body?.testerLabel || "").slice(0, 80),
-      inviteCode: (body?.inviteCode || "").slice(0, 40),
-      ua: (body?.ua || "").slice(0, 300),
-      errors: Array.isArray(body?.errors) ? body.errors.map((item) => String(item).slice(0, 300)).slice(0, 10) : [],
+      page: typeof body?.page === "string" ? body.page.split(/[?#]/, 1)[0].slice(0, 200) : "",
+      testerLabel: auth.session.label.slice(0, 80),
+      ua: typeof body?.ua === "string" ? body.ua.slice(0, 300) : "",
       version: APP_VERSION,
       at: new Date().toISOString(),
     });

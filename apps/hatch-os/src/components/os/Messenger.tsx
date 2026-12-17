@@ -972,7 +972,7 @@ export function Messenger() {
               <span className="sub">Your firm · Hatch OS</span>
             </span>
           </button>
-          <p className="list-foot">Private to your firm · Hidden assistants ({hiddenCount})</p>
+          <p className="list-foot">Hatch beta · Hidden assistants ({hiddenCount})</p>
         </section>
       ) : null}
 
@@ -989,7 +989,7 @@ export function Messenger() {
                   <span>{agent.name}</span>
                 </button>
                 <div className="head-right">
-                  <span className="private-label">Private to your firm</span>
+                  <span className="private-label">Hatch beta</span>
                   <button type="button" className="iconbtn" aria-label="Computer" onClick={() => { setPaneTab("computer"); setInfoOpen(true); }}>
                     <IconMonitor />
                   </button>
@@ -1200,7 +1200,7 @@ export function Messenger() {
                   </button>
                 </div>
               </form>
-              <p className="private">Runs on your firm’s own single-tenant server. Voice isn’t available in this beta.</p>
+              <p className="private">Cloud test hardware. Avoid confidential material. Voice is unavailable.</p>
               </div>
               {attachOpen ? (
                 <div className="popover attach" role="menu">
