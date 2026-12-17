@@ -154,16 +154,18 @@ test("Model & Ethics waits for the saved profile before enabling edits", async (
   await openSettings(page, "light");
   let release: () => void = () => {};
   const delayed = new Promise<void>(resolve => { release = resolve; });
-  await page.route(/\/api\/ethics(?:\?|$)/, async route => {
+  const path = /\/api\/ethics\/?(?:\?|$)/;
+  await page.route(path, async route => {
     await delayed;
     await route.fulfill({ status: 503, json: { error: "Synthetic settings outage" } });
-  }, { times: 1 });
+  });
   await page.getByRole("button", { name: /Model & Ethics/ }).click();
   await expect(page.getByRole("status").filter({ hasText: "Loading Model" })).toBeVisible();
   await expect(page.getByLabel("Firm charter")).toHaveCount(0);
   release();
   await expect(page.getByRole("alert").filter({ hasText: "Couldn’t load Model" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await page.unroute(path);
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByLabel("Firm charter")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
