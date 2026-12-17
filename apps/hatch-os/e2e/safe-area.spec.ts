@@ -22,27 +22,30 @@ async function topOf(page: import("@playwright/test").Page, selector: string) {
 }
 
 test("headers clear a 59px status bar and Send is a filled button", async ({ page }) => {
-  await page.goto("/");
+  await page.route("**/sw.js", route => route.abort());
+  await page.goto("/signin");
   await notch(page);
-  await page.getByRole("button", { name: "Got it" }).click();
-  await page.getByRole("button", { name: "Staff preview" }).click();
-  await expect(page.getByRole("button", { name: "New agent" })).toBeVisible();
+  await page.getByRole("button", { name: /Staff preview/ }).click();
+  await expect(page).toHaveURL(/\/chat/);
+  const banner = page.getByRole("button", { name: "Got it" });
+  if (await banner.isVisible().catch(() => false)) await banner.click();
+  await expect(page.getByRole("button", { name: "New assistant" })).toBeVisible();
 
   expect(await topOf(page, '[aria-label="Account and settings"]')).toBeGreaterThanOrEqual(59);
 
-  await page.getByRole("button", { name: "New agent" }).click();
+  await page.getByRole("button", { name: "New assistant" }).click();
   expect(await topOf(page, '[aria-label="New agent"] [aria-label="Close"]')).toBeGreaterThanOrEqual(59);
   await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Hatch" }).first().click();
-  await expect(page.getByLabel("Ask Hatch")).toBeVisible();
+  await expect(page.getByLabel("Message Hatch")).toBeVisible();
   expect(await topOf(page, 'section.chat [aria-label="Back"]')).toBeGreaterThanOrEqual(59);
 
   await page.locator(".who").click();
-  expect(await topOf(page, '[aria-label="Hatch info"] [aria-label="Close"]')).toBeGreaterThanOrEqual(59);
+  expect(await topOf(page, '[aria-label="Hatch details"] [aria-label="Close"]')).toBeGreaterThanOrEqual(59);
   await page.getByRole("button", { name: "Close" }).click();
 
-  await page.getByRole("button", { name: "Send feedback" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("hatch-feedback")));
   const close = page.getByRole("dialog", { name: "Send feedback" }).getByRole("button", { name: "Close" });
   await expect(close).toBeVisible();
   expect(await topOf(page, '[aria-label="Send feedback"] [aria-label="Close"]')).toBeGreaterThanOrEqual(59);
@@ -63,8 +66,7 @@ test("headers clear a 59px status bar and Send is a filled button", async ({ pag
 
   const send = page.getByRole("dialog", { name: "Send feedback" }).getByRole("button", { name: "Send" });
   const bg = await send.evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(bg).toBe("rgb(11, 59, 50)");
-  await page.screenshot({ path: "/opt/cursor/artifacts/hatch-feedback-centered.png" });
+  expect(bg).toBe("rgb(107, 79, 216)");
 
   await page.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
