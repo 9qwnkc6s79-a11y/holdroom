@@ -114,6 +114,7 @@ test("switching tester accounts never inherits the previous browser transcript",
   });
   await page.getByRole("button",{name:"Sign out",exact:true}).click();
   await page.waitForURL(/\/signin/);
+  await expect(page.getByLabel("Your code")).toBeVisible();
   const privateKeys=["hatch-transcripts","hatch-pending-jobs","hatch-ethics-general"];
   expect(await page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),privateKeys)).toEqual([null,null,null]);
   await page.getByLabel("Your code").fill("HATCH-TEST");
@@ -124,8 +125,9 @@ test("switching tester accounts never inherits the previous browser transcript",
 });
 
 test("the same signed account continues a completed conversation on two separate browser devices", async ({page,browser}) => {
-  const first="Cross-device fixture first "+Date.now();
-  const follow="Cross-device fixture follow-up";
+  const run=Date.now();
+  const first="Cross-device fixture first "+run;
+  const follow="Cross-device fixture follow-up "+run;
   const signIn=async(p:typeof page)=>{
     await p.route("**/sw.js",route=>route.abort());
     await p.goto("/signin");
