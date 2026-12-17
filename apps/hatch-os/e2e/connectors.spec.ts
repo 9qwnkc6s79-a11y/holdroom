@@ -66,6 +66,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByLabel("Firm charter").fill("Cedar charter for the desk");
     await page.getByLabel("Temperature").fill("0.4");
     await page.getByRole("button", { name: "Qwen 3.8 27B" }).click();
+    await expect(page.getByLabel("Firm charter")).toHaveValue("Cedar charter for the desk");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByText("Saved.")).toBeVisible();
     const reset = page.getByRole("button", { name: "Reset defaults" });
@@ -147,4 +148,23 @@ test("connector forms validate and oauth routes stay healthy", async ({ page }, 
   expect(chat.status()).toBeLessThan(500);
   expect(chat.headers()["x-hatch-model"]).toBe("qwen");
   expect(chat.headers()["x-hatch-temperature"]).toBe("0.4");
+});
+
+test("Model & Ethics waits for the saved profile before enabling edits", async ({ page }) => {
+  await openSettings(page, "light");
+  let release: () => void = () => {};
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/api\/ethics(?:\?|$)/, async route => {
+    await delayed;
+    await route.fulfill({ status: 503, json: { error: "Synthetic settings outage" } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: /Model & Ethics/ }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Loading Model" })).toBeVisible();
+  await expect(page.getByLabel("Firm charter")).toHaveCount(0);
+  release();
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn’t load Model" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByLabel("Firm charter")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
 });
