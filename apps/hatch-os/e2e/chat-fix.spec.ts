@@ -104,5 +104,6 @@ test("web voice stays disabled without a browser speech API", async ({page}) => 
   await openHatch(page);
   await expect(page.getByRole("button",{name:"Dictate",exact:true})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Voice chat",exact:true})).toHaveCount(0);
-  await expect(page.getByText("Voice isn’t available in this beta.",{exact:false})).toBeVisible();
+  await page.setViewportSize({ width: 1365, height: 900 });
+  await expect(page.getByText("Voice is unavailable.", { exact: false })).toBeVisible();
 });

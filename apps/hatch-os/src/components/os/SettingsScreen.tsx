@@ -43,7 +43,6 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
   const [page, setPage] = useState<Page>(isPage(requested) ? requested : initialPage);
   const [name, setName] = useState("Partner");
   const [email, setEmail] = useState("");
-  const [theme, setTheme] = useState("system");
   const [autoZone, setAutoZone] = useState(true);
   const [zone, setZone] = useState("America/Chicago");
   const [hardware, setHardware] = useState("Checking the firm model…");
@@ -54,9 +53,6 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
   useEffect(() => {
     setName(localStorage.getItem("hatch-account") || "Partner");
     setEmail(localStorage.getItem("hatch-email") || "");
-    const themeStored = localStorage.getItem("hatch-theme") || "light";
-    setTheme(themeStored);
-    applyTheme(themeStored);
     const auto = localStorage.getItem("hatch-tz-auto");
     const useAuto = auto !== "0";
     setAutoZone(useAuto);
@@ -75,14 +71,6 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
       })
       .catch(() => setHardware("Offline. Hatch could not reach the status check."));
   }, []);
-
-  function applyTheme(value: string) {
-    document.documentElement.dataset.theme = "light";
-    document.documentElement.style.colorScheme = "light";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#FCFBF8");
-    localStorage.setItem("hatch-theme", value);
-    setTheme(value);
-  }
 
   function close() {
     if (onClose) onClose();
@@ -337,13 +325,7 @@ export function SettingsScreen({ onClose, initialPage = "home" }: { onClose?: ()
           ) : null}
           {page === "appearance" ? (
             <section className="set-card">
-              <p className="set-note">Hatch OS uses the light messenger. Dark and system stay saved, and the workspace stays light.</p>
-              {["light", "dark", "system"].map((item) => (
-                <button key={item} type="button" className="set-row" onClick={() => applyTheme(item)}>
-                  <span className="set-main"><strong>{item[0].toUpperCase() + item.slice(1)}</strong></span>
-                  {theme === item ? <span className="set-value">On</span> : null}
-                </button>
-              ))}
+              <p className="set-note">Light is the only appearance available in this beta.</p>
             </section>
           ) : null}
         </Subpage>

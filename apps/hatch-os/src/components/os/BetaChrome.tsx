@@ -11,6 +11,9 @@ export function BetaChrome() {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [shot, setShot] = useState("");
+  const [shotError, setShotError] = useState("");
+  const [readingShot, setReadingShot] = useState(false);
+  const shotSelection = useRef(0);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const sentSession = useRef("");
@@ -57,6 +60,7 @@ export function BetaChrome() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (busy || readingShot) return;
     setBusy(true);
     setNote("");
     try {
@@ -73,6 +77,8 @@ export function BetaChrome() {
       }
       setText("");
       setShot("");
+      setShotError("");
+      ++shotSelection.current;
       setNote("Sent. Thank you.");
       window.setTimeout(() => setOpen(false), 800);
     } catch {
@@ -104,16 +110,38 @@ export function BetaChrome() {
             <label>What happened<textarea value={text} onChange={(event) => setText(event.target.value)} required maxLength={4000} placeholder="What did you expect, and what happened?" /></label>
             <label>Screenshot (optional)
               <input type="file" accept="image/*" onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (!file) { setShot(""); return; }
+                const input = event.currentTarget;
+                const file = input.files?.[0];
+                const selection = ++shotSelection.current;
+                setShot("");
+                setShotError("");
+                setReadingShot(false);
+                if (!file) return;
+                if (!file.type.startsWith("image/") || file.size > 500_000) {
+                  input.value = "";
+                  setShotError("Choose an image under 500 KB, or send the note without it.");
+                  return;
+                }
                 const reader = new FileReader();
-                reader.onload = () => setShot(typeof reader.result === "string" ? reader.result : "");
+                setReadingShot(true);
+                reader.onload = () => {
+                  if (selection !== shotSelection.current) return;
+                  setShot(typeof reader.result === "string" ? reader.result : "");
+                  setReadingShot(false);
+                };
+                reader.onerror = () => {
+                  if (selection !== shotSelection.current) return;
+                  input.value = "";
+                  setReadingShot(false);
+                  setShotError("Couldn’t read the image. You can send the note without it.");
+                };
                 reader.readAsDataURL(file);
               }} />
             </label>
+            {shotError ? <p className="os-error" role="alert">{shotError}</p> : null}
             <p className="fine">Sends with {session?.testerLabel || "your sign-in"}, this page, {APP_VERSION}, and this browser. Remove names, client details, and codes from notes and screenshots.</p>
             {note ? <p className={note.startsWith("Sent.") ? "fine" : "os-error"} role="status">{note}</p> : null}
-            <button className="os-btn" type="submit" disabled={busy || !text.trim()}>Send</button>
+            <button className="os-btn" type="submit" disabled={busy || readingShot || !text.trim()}>Send</button>
           </form>
         </div>
       ) : null}

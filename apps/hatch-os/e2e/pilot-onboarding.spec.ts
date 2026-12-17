@@ -33,6 +33,11 @@ test("feedback keeps the draft on failure and excludes invite codes and console 
   const send = dialog.getByRole("button", { name: "Send", exact: true });
   const note = "Synthetic pilot feedback";
   await draft.fill(note);
+  await dialog.getByLabel("Screenshot (optional)").setInputFiles({
+    name: "oversize.png", mimeType: "image/png", buffer: Buffer.alloc(500_001),
+  });
+  await expect(dialog.getByRole("alert")).toContainText("under 500 KB");
+  await expect(send).toBeEnabled();
   await page.route(/\/api\/feedback$/, route => route.abort(), { times: 1 });
   await send.click();
   await expect(dialog.getByRole("status")).toContainText("Your note is still here.");
@@ -42,6 +47,7 @@ test("feedback keeps the draft on failure and excludes invite codes and console 
     const payload = route.request().postDataJSON();
     expect(Object.keys(payload).sort()).toEqual(["page", "screenshot", "text", "ua"]);
     expect(payload.text).toBe(note);
+    expect(payload.screenshot).toBe("");
     return route.fulfill({ json: { ok: true } });
   });
   await send.click();
