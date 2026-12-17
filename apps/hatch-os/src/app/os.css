@@ -899,7 +899,6 @@ select {
 .rt .when { color: var(--muted); font-size: 13px; }
 .info-hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 28px; }
 .pane-ctl { position: absolute; top: 14px; right: 14px; display: flex; gap: 4px; }
-.info { position: relative; }
 .boot-note { color: var(--muted); padding: 24px; text-align: center; }
 
 @media (max-width: 959px) {
@@ -987,7 +986,15 @@ select {
   .row-preview { font-size: 13.5px; }
   .msg .turn { gap: 8px; }
   .msg .turn:not(.mine) > div { max-width: calc(100% - 32px); }
-  .msg .chat-top { height: 64px; }
+  .msg .chat-top {
+    /* The beta banner already clears the notch when it is present. */
+    --chat-top-inset: max(0px, calc(var(--safe-inset-top, env(safe-area-inset-top, 0px)) - var(--beta-banner-h, 0px)));
+    box-sizing: border-box;
+    flex-shrink: 0;
+    height: calc(66px + var(--chat-top-inset));
+    padding-top: var(--chat-top-inset);
+  }
+  .info .pane-ctl { top: calc(14px + var(--safe-inset-top, env(safe-area-inset-top, 0px))); }
 }
 
 /* Fold is a small, local presence. Only actual in-flight work animates. */

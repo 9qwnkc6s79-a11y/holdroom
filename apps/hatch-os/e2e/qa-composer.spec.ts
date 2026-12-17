@@ -11,9 +11,9 @@ test("persona QA reaches the live general assistant composer and sends a message
   if (await got.isVisible().catch(() => false)) await got.click();
   await waitForQaComposer(page);
   await expect(page.locator(QA_COMPOSER_SELECTOR)).toBeVisible();
-  await expect(qaSendButton(page)).toHaveCount(0);
+  await expect(qaSendButton(page)).toBeDisabled();
   await qaComposer(page).fill("Synthetic QA selector check");
-  await expect(qaSendButton(page)).toBeVisible();
+  await expect(qaSendButton(page)).toBeEnabled();
   const sent = page.waitForRequest(req => req.method() === "POST" && /\/api\/chat\/?$/.test(new URL(req.url()).pathname));
   await qaSendButton(page).click();
   expect((await sent).postDataJSON().query).toBe("Synthetic QA selector check");

@@ -30,14 +30,14 @@ async function openSettings(page: Page, theme: "light" | "dark" | "system") {
   const got = page.getByRole("button", { name: "Got it" });
   if (await got.isVisible().catch(() => false)) await got.click();
   await page.getByRole("button", { name: /Staff preview/ }).click();
-  await expect(page.getByRole("button", { name: "New agent" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New assistant" })).toBeVisible();
   const banner = page.getByRole("button", { name: "Got it" });
   if (await banner.isVisible().catch(() => false)) await banner.click();
   await page.getByRole("button", { name: "Account and settings" }).click();
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 }
 
-async function assertSettingsContrast(page: Page, mode: "light" | "dark") {
+async function assertLightSettingsContrast(page: Page) {
   const sample = await page.locator(".set-card").first().evaluate((card) => {
     const title = card.querySelector(".set-main strong");
     const subtitle = card.querySelector(".set-main span");
@@ -56,32 +56,28 @@ async function assertSettingsContrast(page: Page, mode: "light" | "dark") {
   expect(contrast(sample.title, sample.card)).toBeGreaterThan(7);
   expect(contrast(sample.subtitle, sample.card)).toBeGreaterThan(4.5);
   expect(contrast(sample.close, sample.closeBg)).toBeGreaterThan(4.5);
-  if (mode === "light") {
-    expect(luminance(sample.card)).toBeGreaterThan(0.85);
-    expect(luminance(sample.title)).toBeLessThan(0.15);
-    expect(luminance(sample.closeBg)).toBeGreaterThan(0.85);
-    expect(luminance(sample.close)).toBeLessThan(0.15);
-  } else {
-    expect(luminance(sample.card)).toBeLessThan(0.12);
-    expect(luminance(sample.title)).toBeGreaterThan(0.75);
-    expect(luminance(sample.close)).toBeGreaterThan(0.85);
-    expect(luminance(sample.closeBg)).toBeLessThan(0.2);
-  }
+  expect(luminance(sample.card)).toBeGreaterThan(0.85);
+  expect(luminance(sample.title)).toBeLessThan(0.15);
+  expect(luminance(sample.closeBg)).toBeGreaterThan(0.85);
+  expect(luminance(sample.close)).toBeLessThan(0.15);
 }
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`settings contrast in ${scheme}`, async ({ page }, testInfo) => {
+  test(`light beta settings remain readable on a ${scheme} system`, async ({ page }, testInfo) => {
     await page.emulateMedia({ colorScheme: scheme });
     await openSettings(page, scheme);
-    await assertSettingsContrast(page, scheme);
+    await assertLightSettingsContrast(page);
     if (testInfo.project.name === "chromium") {
-      await page.screenshot({ path: `/opt/cursor/artifacts/hatch-settings-${scheme}.png` });
+      await page.screenshot({ path: testInfo.outputPath(`hatch-settings-${scheme}.png`) });
     }
   });
 }
 
-test("system dark does not paint light titles on white cards", async ({ page }) => {
+test("the light-only beta does not offer a nonfunctional dark switch", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await openSettings(page, "system");
-  await assertSettingsContrast(page, "dark");
+  await assertLightSettingsContrast(page);
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await expect(page.getByText("Light is the only appearance available in this beta.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dark", exact: true })).toHaveCount(0);
 });
